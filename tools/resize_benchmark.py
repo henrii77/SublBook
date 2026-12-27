@@ -10,6 +10,7 @@ editor-side measurement. It does not time the display compositor.
 
 import json
 import sys
+from itertools import pairwise
 from math import ceil
 from pathlib import Path
 from statistics import median
@@ -157,10 +158,15 @@ def sweep(window, doc, scenario, samples, profile=False):
             lags.append((match[1] - start) * 1000)
     if not draws:
         raise RuntimeError("No matching frames")
+    # A busy main thread delays the next width request. Count matching
+    # layouts within a fixed time as well as reporting the actual cadence.
+    intervals = [(after[0] - before[0]) * 1000 for before, after in pairwise(changes)]
     return {
         "scenario": scenario,
         "samples": samples,
         "skipped": samples - len(draws),
+        "within_60hz_budget": sum(lag <= 1000 / 60 for lag in lags),
+        "request_interval_ms": summary(intervals) if intervals else None,
         "redraw_ms": summary(draws),
         "resize_to_layout_ms": summary(lags),
         "first_ms": round(1000 * (updates[0][1] - changes[0][0]), 3),

@@ -104,7 +104,14 @@ class Frames(unittest.TestCase):
         view.layout_to_text.return_value = 85
         view.substr.return_value = "x" * 147
         view.add_phantom.side_effect = range(8)
-        positions = {0: (45, 0), 85: (895, 0), 170: (895, 22), 200: (345, 44)}
+        positions = {
+            0: (45, 0),
+            85: (895, 0),
+            86: (55, 22),
+            170: (895, 22),
+            171: (55, 44),
+            200: (345, 44),
+        }
         view.text_to_layout.side_effect = positions.__getitem__
         args = (Region(0, 200), self.g, "left", "right", "tail")
         self.assertEqual(self.layer.token_wraps(*args), [(85, 25), (170, 25)])
@@ -115,6 +122,127 @@ class Frames(unittest.TestCase):
         view.substr.return_value = "abc\t界"
         self.assertIsNone(self.layer.token_wraps(*args))
         self.assertEqual(view.add_phantom.call_count, 8)
+
+    def test_stable_token_keeps_left_spacers_and_replaces_right_edges(self):
+        view, layer = self.view, self.layer
+        g = replace(self.g, em=10)
+        view.lines.return_value = [Region(0, 200)]
+        layer.source_lines(0, 200, "x" * 200, "left", 0)
+        positions = {
+            0: (45, 0),
+            85: (895, 0),
+            86: (55, 22),
+            170: (895, 22),
+            171: (55, 44),
+            200: (345, 44),
+        }
+        view.text_to_layout.side_effect = positions.__getitem__
+        view.layout_to_text.return_value = 85
+        view.substr.return_value = "x" * 147
+
+        def paint(layout, moving):
+            layer.paint(
+                layout,
+                [],
+                layer.lines,
+                "left",
+                "edge",
+                "#222222",
+                None,
+                (layout, "source"),
+                moving,
+                "#111111",
+            )
+
+        paint(g, False)
+        self.assertEqual(layer.breaks, {0: [(85, 25), (170, 25)]})
+        self.assertEqual(view.add_phantom.call_count, 4)
+        view.reset_mock()
+        paint(replace(g, width=g.width - 2), True)
+        self.assertEqual(layer.breaks, {0: [(85, 23), (170, 23)]})
+        view.erase_phantoms.assert_called_once_with(layer.wrap)
+        self.assertEqual(
+            [c.args[0] for c in view.add_phantom.call_args_list],
+            [layer.wrap, layer.wrap],
+        )
+        view.layout_to_text.assert_not_called()
+
+        # Even if the breaks appear unchanged, a displaced first glyph
+        # invalidates the fast path. Re-measure before displaying the row.
+        view.reset_mock()
+        positions[86] = (80, 22)
+        layer.token_wraps = Mock(return_value=None)
+        layer.wrap_rows = Mock(return_value=[(85, 24), (170, 24)])
+        paint(replace(g, width=g.width - 1), True)
+        layer.wrap_rows.assert_called_once()
+        view.erase_phantoms.assert_any_call(layer.continuations)
+        self.assertFalse(layer.wrap_ranges)
+
+    def test_reuse_stops_at_next_word_or_when_another_row_no_longer_fits(self):
+        layer = self.layer
+        g = replace(self.g, em=10)
+        source = "x" * 82 + " word tail"
+        line = Region(0, len(source))
+        self.view.substr.return_value = source
+        self.view.text_to_layout.side_effect = {
+            0: (45, 0),
+            83: (875, 0),
+            84: (55, 22),
+            len(source): (135, 22),
+        }.__getitem__
+        layer.breaks = {0: [(83, 45)]}
+        layer.measure_word(0, line, layer.breaks[0][0], g)
+
+        def reuse(width):
+            return layer.reuse_continuations(
+                replace(g, width=width), [line], "edge", "tail"
+            )
+
+        self.assertTrue(reuse(944))
+        self.assertFalse(reuse(915))  # the space no longer fits
+        self.assertFalse(reuse(956))  # the next word fits
+        layer.max_x = 905
+        self.assertFalse(reuse(945))
+        self.view.add_phantom.assert_called_once()
+        layer.wrap_ranges.clear()
+        for suffix in ("word\ttail", "word 界"):
+            self.view.substr.return_value = source[:83] + suffix
+            layer.measure_word(0, line, (83, 45), g)
+            self.assertFalse(layer.wrap_ranges)
+
+    def test_clipped_preview_waits_for_visibility_but_edits_paint_immediately(self):
+        parts = [("a", 0, 2, 20), ("b", 22, 24, 40)]
+        doc = SimpleNamespace(
+            view=self.view,
+            motion=SimpleNamespace(until=10),
+            session=Mock(),
+            model=SimpleNamespace(parts=parts),
+        )
+        r = Renderer(doc)
+        r.viewport_height = 600
+        r.layout = self.g
+        r.gutter = False
+        r.paint = Mock()
+        r.index.previous = {"a": Mock(preview=False), "b": Mock(preview=True)}
+        r.cells = {
+            "a": Mock(geometry=(self.g,)),
+            "b": Mock(geometry=(replace(self.g, width=944),)),
+        }
+        r.cells["b"].follows_width.return_value = False
+        self.view.visible_region.return_value = Region(0, 22)
+        self.view.viewport_position.return_value = (0, 0)
+        self.view.text_to_layout.return_value = (0, 600)
+        r.drain()
+        r.paint.assert_not_called()
+        self.assertEqual(r.outputs.visible, {"a"})
+        self.view.text_to_layout.return_value = (0, 599)
+        r.drain()
+        self.assertEqual(r.last_painted, {"b"})
+        self.view.text_to_layout.return_value = (0, 610)
+        r.pending["b"] = parts[1]
+        r.drain()
+        self.assertEqual(r.last_painted, {"b"})
+        self.assertFalse(r.pending)
 
     def test_viewport_rechecks_visible_rows_during_animated_scroll(self):
         parts = [(str(i), i * 100, i * 100 + 2, i * 100 + 98) for i in range(100)]

@@ -43,7 +43,7 @@ class Borders(unittest.TestCase):
                 self.assertEqual(view.add_regions.call_args.args[1], [(86, None), (87, None)])
                 self.assertEqual(len(view.add_regions.call_args.kwargs["annotations"]), 2)
             self.assertEqual([c.args[1] for c in view.add_phantom.call_args_list],
-                             [(85, None), (85, None)])
+                             [(85, None), (85, 86)])
 
     def test_spacer_alone_on_a_row_retries_before_caching(self):
         api = SimpleNamespace(Region=lambda pt, end=None: (pt, end), PhantomSet=Mock(), LAYOUT_INLINE=0)

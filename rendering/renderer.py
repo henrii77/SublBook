@@ -191,9 +191,11 @@ class Renderer:
         style = v.style()
         foreground = style["foreground"]
         self.background = style["background"]
-        self.theme = dict(
-            foreground=foreground, background=d.canvas, width=layout.output_width
-        )
+        self.theme = {
+            "foreground": foreground,
+            "background": d.canvas,
+            "width": layout.output_width,
+        }
         self.edge = blend(d.canvas, foreground, 0.18) if layout.border else d.source_bg
         gutter = bool(v.settings().get("gutter"))
         context = (
@@ -294,23 +296,6 @@ class Renderer:
         self.outputs.visible = {parts[i][0] for i in visible}
         if d.motion.until:
             self.scroll = (x, y)
-            for i in visible:
-                part = parts[i]
-                key = part[0]
-                if (
-                    key in self.pending
-                    or key not in self.index.previous
-                    or not self.needs_width(key)
-                ):
-                    continue
-                layer = self.cells.get(key)
-                if layer and layer.follows_width(self.layout):
-                    # The native frame already follows the viewport. Only
-                    # reflow cached outputs after the final width is known.
-                    if key in self.output_html:
-                        self.deferred.add(key)
-                else:
-                    self.pending[key] = part
         painted = set()
 
         def update(key):
@@ -322,9 +307,33 @@ class Renderer:
 
         deadline = monotonic() + BUDGET
         for i in visible:
-            key = parts[i][0]
+            part = parts[i]
+            key = part[0]
             if key in self.pending:
                 update(key)
+            elif (
+                d.motion.until and key in self.index.previous and self.needs_width(key)
+            ):
+                # A tall plot can push the next preview beyond the viewport,
+                # even when visible_region() includes its folded marker.
+                # Only defer width changes, and check after the plot reflows.
+                if (
+                    i > visible.start
+                    and i == visible.stop - 1
+                    and self.index.previous[key].preview
+                    and v.text_to_layout(part[1])[1] >= y + self.viewport_height
+                ):
+                    self.outputs.visible.discard(key)
+                    break
+                layer = self.cells.get(key)
+                if layer and layer.follows_width(self.layout):
+                    # Native frames already follow the viewport. Reflow
+                    # cached outputs when the final width is known.
+                    if key in self.output_html:
+                        self.deferred.add(key)
+                else:
+                    self.pending[key] = part
+                    update(key)
         if not d.motion.until:
             while self.pending and (not painted or monotonic() < deadline):
                 update(next(iter(self.pending)))
