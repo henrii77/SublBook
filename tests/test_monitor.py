@@ -117,13 +117,13 @@ class Monitor(unittest.TestCase):
             doc.view.viewport_extent.return_value = size
             self.tick(PROBE_MS)
             self.assertIs(doc.motion.held, held)
-        self.assertAlmostEqual(doc.motion.until - self.now, 0.010)
-        # Check the final 2 ms separately instead of waiting another 8 ms.
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.015)
+        # Check the final 7 ms separately instead of waiting another 8 ms.
         self.tick(PROBE_MS)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
         self.assertEqual(doc.motion.size, (880, 660))
-        self.tick(2)
+        self.tick(7)
         self.assertIsNone(doc.motion.held)
         self.assertEqual(settings, initial)
         doc.renderer.scrolled.return_value = False
@@ -156,7 +156,7 @@ class Monitor(unittest.TestCase):
         view.text_to_layout.assert_called_once_with(8)
         view.add_phantom.assert_called_once()
         self.tick(PROBE_MS)
-        self.tick(2)
+        self.tick(7)
         view.erase_phantoms.assert_called_once_with(view.add_phantom.call_args.args[0])
         layer.annotate.assert_called_once_with(
             doc.renderer.layout, shifted, "stroke", "color", "background"
@@ -170,7 +170,7 @@ class Monitor(unittest.TestCase):
         self.tick(PROBE_MS)
         # The fixed column temporarily costs 15 pixels of viewport height.
         extent.side_effect = [(710, 665), (710, 680)]
-        self.tick(2)
+        self.tick(7)
         extent.side_effect = None
         extent.return_value = (710, 680)
         self.tick(PROBE_MS)
