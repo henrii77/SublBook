@@ -10,7 +10,11 @@ CANVAS_OVERLAP = INLINE + 1
 
 
 def pixels(value, default):
-    return max(0, int(value)) if isinstance(value, int) and not isinstance(value, bool) else default
+    return (
+        max(0, int(value))
+        if isinstance(value, int) and not isinstance(value, bool)
+        else default
+    )
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,33 @@ class Layout:
             bool(settings.get("cell_border", True)),
             settings.get("active_cell_indicator", "stripe") == "stripe",
         )
+
+    @property
+    def metrics(self):
+        """Width-independent inputs to the cell decoration plan."""
+        return (
+            self.height,
+            self.em,
+            self.top,
+            self.margin,
+            self.padding,
+            self.fold,
+            self.border,
+            self.stripe,
+        )
+
+    @property
+    def guide(self):
+        # The editor leaves one caret width beyond intrinsic inline content.
+        # Narrow margins cannot absorb that inset. Use fixed sizing there.
+        width = self.total - (ceil(self.em) - INLINE)
+        if width < 128 or self.margin < abs(ceil(self.em) - INLINE):
+            return None
+        return width // 64 * 64 - 32
+
+    @property
+    def guide_margin(self):
+        return self.margin + INLINE - ceil(self.em)
 
     @property
     def frame(self):
@@ -86,7 +117,10 @@ class Layout:
     def preview_content_width(self):
         return max(
             1,
-            min(self.output_width - 16, self.preview_width - 2 * (self.margin + self.padding + 1)),
+            min(
+                self.output_width - 16,
+                self.preview_width - 2 * (self.margin + self.padding + 1),
+            ),
         )
 
     @property

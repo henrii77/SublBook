@@ -2,7 +2,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from rendering.frames import Motion, can_defer_insert, visible_range
+from rendering.frames import (
+    ACTIVE_MS,
+    IDLE_MS,
+    RESIZE_MS,
+    Motion,
+    can_defer_insert,
+    visible_range,
+)
 
 
 class Resize(unittest.TestCase):
@@ -15,6 +22,19 @@ class Resize(unittest.TestCase):
         self.assertEqual(motion.sample((890, 550), 2.25), (False, True))
         self.assertFalse(motion.until)
         self.assertEqual(motion.sample((890, 550), 3), (False, False))
+
+    def test_brief_active_interval_then_back_to_idle(self):
+        motion = Motion()
+        self.assertEqual(motion.interval(1), IDLE_MS)
+        motion.sample((900, 600), 1)
+        motion.active_until = 2
+        self.assertEqual(motion.interval(1.1), ACTIVE_MS)
+        motion.sample((890, 600), 1.2)
+        self.assertEqual(motion.interval(1.21), RESIZE_MS)
+        motion.sample((900, 600), 1.3)
+        self.assertEqual(motion.sample((900, 600), 1.5), (False, True))
+        self.assertEqual(motion.interval(1.5), ACTIVE_MS)
+        self.assertEqual(motion.interval(2), IDLE_MS)
 
     def test_visible_window_includes_neighbors(self):
         parts = [(str(i), i * 100, i * 100 + 2, i * 100 + 98) for i in range(1000)]

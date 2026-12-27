@@ -55,8 +55,16 @@ def cell_text(node):
     return "".join(cell_text(child) for child in node.children)
 
 
-@lru_cache(maxsize=64)
 def render_markdown(source, columns, table_style=None, pages=()):
+    # GFM tables require a pipe. Plain prose depends on the column count
+    # alone. Equation images are sized separately after this cache.
+    if "|" not in source:
+        table_style, pages = None, ()
+    return _render_markdown(source, columns, table_style, pages)
+
+
+@lru_cache(maxsize=64)
+def _render_markdown(source, columns, table_style, pages):
     anchors = dict(pages)
     table_index = 0
 

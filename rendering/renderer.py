@@ -1,21 +1,31 @@
 """Plan a notebook frame, then update only cells whose inputs changed."""
 
+from functools import lru_cache, partial
 from time import monotonic
 
 import sublime
 
 from ..core.notebook import text
 from ..core.runtime import SETTING, pref
-from .markdown_preview import STYLE, fill_equations, render_markdown
-from .notebook_colors import blend
 from .decorations import Decorations, rect
 from .frames import BUDGET, PREFETCH, WINDOW_THRESHOLD, visible_range
-from .images import execution_badge, solid_image
+from .images import execution_badge
 from .layout import CANVAS_OVERLAP, INLINE, Layout
+from .markdown_preview import STYLE, fill_equations, render_markdown
+from .notebook_colors import blend
 from .outputs import CSS, Outputs
 from .plan import CellPlan, PlanIndex
 
 R = sublime.Region
+
+
+@lru_cache(maxsize=64)
+def width_guide(base):
+    # Inline minihtml has an intrinsic width. Let Sublime wrap a zero-height
+    # run of single-pixel spaces to its current viewport instead of replacing
+    # every header and footer for each pixel of movement.
+    spaces = "\u200b " * 128
+    return f'<div style="padding-left:{base}px;height:0px;font-size:1px">{spaces}</div>'
 
 
 class Renderer:
@@ -34,6 +44,8 @@ class Renderer:
         self.output_html = {}
         self.markdown_pages = {}
         self.window = range(0)
+        self.fold_state = None
+        self.resize_anchor = None
         self.scroll = None
         self.scroll_until = 0
 
@@ -45,7 +57,9 @@ class Renderer:
         # inline preview and any filler extending it to the viewport bottom.
         fold_width = 0
         if self.doc.markdown_previews:
-            for _, _, start, _ in self.doc.model.parts.selected(self.doc.markdown_previews):
+            for _, _, start, _ in self.doc.model.parts.selected(
+                self.doc.markdown_previews
+            ):
                 fold_width = v.text_to_layout(start)[0]
                 break
         return Layout.measure(
@@ -66,15 +80,34 @@ class Renderer:
         self.output_html.clear()
         self.markdown_pages.clear()
         self.index.previous.clear()
+        self.resize_anchor = None
+        self.fold_state = None
         self.outputs.collect()
 
     def sync_folds(self):
         d, v = self.doc, self.view
         if not d.markdown_previews:
+            self.fold_state = None
             return
-        folds = {(r.begin(), r.end()) for r in v.folded_regions()}
-        visible = {}
         enabled = pref("markdown_preview", True)
+        regions = v.folded_regions()
+        # Sublime can unfold a preview without an edit. Compare actual ranges
+        # as well as the revision before skipping the notebook-wide scan.
+        state = (
+            d.model.parts,
+            v.change_count(),
+            d.revision,
+            d.active_cell,
+            v.is_read_only(),
+            enabled,
+            regions,
+            dict(d.markdown_previews),
+        )
+        if d.motion.until and self.fold_state == state:
+            return
+        self.fold_state = state
+        folds = {(r.begin(), r.end()) for r in regions}
+        visible = {}
         for key, _, start, end in d.model.parts.selected(tuple(d.markdown_previews)):
             source = text(d.model.cells[key]["source"])
             if (
@@ -91,13 +124,20 @@ class Renderer:
         d.markdown_previews = visible
 
     def scrolled(self, now):
-        if len(self.doc.model.parts) <= WINDOW_THRESHOLD:
+        if not self.doc.motion.until and len(self.doc.model.parts) <= WINDOW_THRESHOLD:
             return False
-        if self.view.viewport_position() == self.scroll:
+        position = self.view.viewport_position()
+        if position != self.scroll:
+            self.scroll = position
+            self.scroll_until = now + 0.14
+            if self.doc.motion.until:
+                return True
+        elif now >= self.scroll_until or self.doc.motion.until:
             return False
-        self.scroll = self.view.viewport_position()
-        self.scroll_until = now + 0.14
+        # show() can update the scroll target before the animated visible
+        # region gets there. Recheck the region until the animation finishes.
         region = self.view.visible_region()
+        self.remember_anchor(region.begin(), position)
         wanted = visible_range(self.doc.model.parts, region.begin(), region.end())
         return wanted.start < self.window.start or wanted.stop > self.window.stop
 
@@ -121,7 +161,8 @@ class Renderer:
 
     def draw(self):
         d, v = self.doc, self.view
-        self.viewport_height = int(v.viewport_extent()[1])
+        extent = v.viewport_extent()
+        self.viewport_height = int(extent[1])
         if d.invalid:
             d.clear_marker()
             self.clear()
@@ -129,23 +170,34 @@ class Renderer:
         d.active_cell = d.current()
         self.sync_folds()
         layout = self.measure()
+        self.buffer_change = v.change_count()
+        if self.resize_anchor and self.layout and layout.width != self.layout.width:
+            # Sublime may already have rewrapped text above the viewport
+            # before the resize callback. Don't override a simultaneous scroll.
+            revision, position, first, anchor = self.resize_anchor
+            if revision == self.buffer_change and position == v.viewport_position():
+                self.restore_anchor(first, anchor, position)
         if layout != self.layout:
             self.layout = layout
             margin = -INLINE - layout.fold
             if v.settings().get("margin") != margin:
                 v.settings().set("margin", margin)
-        # A settings write invalidates Sublime's whole view. Row annotations
-        # cover the moving edge until the viewport-wide ruler can settle.
-        ruler = [] if d.motion.until else layout.ruler
+        # Annotations leave an inset against the scrollbar. Keep its canvas
+        # backing in place throughout the drag, including between source rows.
+        ruler = layout.ruler
         if d.scheme_files and ruler != self.ruler:
             self.ruler = ruler
             v.settings().set("rulers", ruler)
-        foreground = v.style()["foreground"]
-        self.theme = dict(foreground=foreground, background=d.canvas, width=layout.output_width)
+        style = v.style()
+        foreground = style["foreground"]
+        self.background = style["background"]
+        self.theme = dict(
+            foreground=foreground, background=d.canvas, width=layout.output_width
+        )
         self.edge = blend(d.canvas, foreground, 0.18) if layout.border else d.source_bg
         gutter = bool(v.settings().get("gutter"))
         context = (
-            layout,
+            layout.metrics,
             d.canvas,
             d.source_bg,
             d.marker_color,
@@ -161,16 +213,34 @@ class Renderer:
         region = v.visible_region()
         first = region.begin()
         if windowed:
-            self.window = visible_range(parts, first, region.end(), PREFETCH)
+            self.window = visible_range(
+                parts, first, region.end(), 2 if d.motion.until else PREFETCH
+            )
             # A structural change can recreate anchors for unchanged cells.
             context += (parts,)
         else:
             self.window = range(len(parts))
         rows = [parts[i] for i in self.window]
         plans, changed, removed = self.index.diff(self.plans(rows), context, windowed)
+        # Native decorations track edits. A virtualized tall cell also uses
+        # absolute buffer offsets to find the visible subset of its rows.
+        for key, _, start, end in rows:
+            layer = self.cells.get(key)
+            if (
+                layer
+                and len(layer.lines) >= 128
+                and layer.line_state[:2] != (start, end)
+            ):
+                changed.add(key)
+        # Width alone leaves the content plan intact. Update the viewport
+        # first and bring other mounted frames up to date once motion ends.
+        if not d.motion.until:
+            changed.update(key for key in plans if self.needs_width(key))
         anchor = v.text_to_layout(first)[1] if removed else None
         position = v.viewport_position()
-        for key in self.markdown_pages.keys() & plans.keys() & self.index.previous.keys():
+        for key in (
+            self.markdown_pages.keys() & plans.keys() & self.index.previous.keys()
+        ):
             if self.index.previous[key].source != plans[key].source:
                 del self.markdown_pages[key]
         for key in removed:
@@ -202,21 +272,51 @@ class Renderer:
             d.align_pending = False
             d.align_cell()
 
+    def needs_width(self, key):
+        layer = self.cells.get(key)
+        return (
+            not layer
+            or not layer.geometry
+            or layer.geometry[0].width != self.layout.width
+        )
+
     def drain(self):
         """Keep old layers mounted until their replacements can be drawn."""
         v, d = self.view, self.doc
         parts = d.model.parts
         region = v.visible_region()
         first = region.begin()
-        anchor = v.text_to_layout(first)[1]
         x, y = v.viewport_position()
-        visible = visible_range(parts, first, region.end())
+        anchor = v.text_to_layout(first)[1] if y > 0 else None
+        visible = visible_range(
+            parts, first, region.end(), overscan=0 if d.motion.until else 2
+        )
+        self.outputs.visible = {parts[i][0] for i in visible}
+        if d.motion.until:
+            self.scroll = (x, y)
+            for i in visible:
+                part = parts[i]
+                key = part[0]
+                if (
+                    key in self.pending
+                    or key not in self.index.previous
+                    or not self.needs_width(key)
+                ):
+                    continue
+                layer = self.cells.get(key)
+                if layer and layer.follows_width(self.layout):
+                    # The native frame already follows the viewport. Only
+                    # reflow cached outputs after the final width is known.
+                    if key in self.output_html:
+                        self.deferred.add(key)
+                else:
+                    self.pending[key] = part
         painted = set()
 
         def update(key):
             _, head, start, end = self.pending.pop(key)
             if key not in self.cells:
-                self.cells[key] = Decorations(v, key)
+                self.cells[key] = Decorations(v, key, partial(self.navigate, key))
             self.paint(self.index.previous[key], head, start, end, self.gutter)
             painted.add(key)
 
@@ -228,14 +328,33 @@ class Renderer:
         if not d.motion.until:
             while self.pending and (not painted or monotonic() < deadline):
                 update(next(iter(self.pending)))
+        for key, layer in self.cells.items():
+            if key not in self.pending:
+                layer.fit_spacers(self.layout, region, bool(d.motion.until))
         self.last_painted = painted
         if not self.pending:
             self.outputs.collect()
         key, _, _, end = parts[-1]
         if key in self.cells and key not in self.pending:
             self.cells[key].fill_viewport(end + 1)
-        if painted:
+        if painted and anchor is not None:
             self.restore_anchor(first, anchor, (x, y))
+
+        if y > 0:
+            self.remember_anchor(first, v.viewport_position())
+        else:
+            self.resize_anchor = None
+
+    def remember_anchor(self, first, position):
+        if position[1] > 0:
+            self.resize_anchor = (
+                self.buffer_change,
+                position,
+                first,
+                self.view.text_to_layout(first)[1],
+            )
+        else:
+            self.resize_anchor = None
 
     def restore_anchor(self, first, anchor, position):
         x, y = position
@@ -260,11 +379,18 @@ class Renderer:
         cached = self.output_html.get(key)
         if cached and signature == cached[0]:
             return cached[1]
-        if self.doc.motion.until and cached and cached[0][0] == plan.output_revision:
+        if (
+            self.doc.motion.until
+            and cached
+            and cached[0][0] == plan.output_revision
+            and cached[0][2:] == signature[2:]
+        ):
             self.deferred.add(key)
             return cached[1]
         self.outputs.dependencies[key] = set()
-        body = self.outputs.render(key, cell["outputs"], self.theme, self.layout)
+        body = self.outputs.render(
+            key, cell["outputs"], self.theme, self.layout, plan.output_revision
+        )
         self.output_html[key] = (signature, body)
         return body
 
@@ -277,7 +403,9 @@ class Renderer:
             action, index, target = href.split("-")
             pages = self.markdown_pages.setdefault(key, {})
             col, row = pages.get(int(index), (0, 0))
-            pages[int(index)] = (int(target), row) if action == "mdcol" else (col, int(target))
+            pages[int(index)] = (
+                (int(target), row) if action == "mdcol" else (col, int(target))
+            )
             self.index.dirty.add(key)
             self.doc.schedule()
         elif href.startswith("columns-"):
@@ -319,8 +447,9 @@ class Renderer:
     def paint(self, plan, head, start, end, gutter):
         d, v, g = self.doc, self.view, self.layout
         key = plan.key
+        layer = self.cells[key]
         cell = d.model.cells[key]
-        panels, lines = [], []
+        panels = []
         fold = None
         active = plan.active and not gutter and g.stripe_width > 0
         if plan.active and gutter and v.is_read_only():
@@ -346,14 +475,15 @@ class Renderer:
             )
 
         top = g.top if head == 0 else 0
-        canvas_style = f"background-color:{d.canvas};margin-right:-{CANVAS_OVERLAP}px"
         width = g.preview_width if plan.preview else g.total
-        if plan.preview:
-            # The canvas image only sets a minimum width. Long paragraphs
-            # must also leave space for the fold marker and caret, otherwise
-            # the entire preview wraps to the next row and loses its inset.
-            canvas_style += f";width:{width}px"
-        canvas_width = f'<div style="font-size:1px">{rect(width, 1, d.canvas)}</div>'
+        canvas_style = f"background-color:{d.canvas}"
+        elastic = not plan.preview and g.guide is not None
+        if elastic:
+            guide = width_guide(g.guide)
+        else:
+            canvas_style += f";margin-right:-{CANVAS_OVERLAP}px;width:{width}px"
+            guide = ""
+        canvas_width = '<div style="height:1px"></div>' + guide
 
         def inline(pt, body, click=None):
             panels.append(sublime.Phantom(R(pt), body, sublime.LAYOUT_INLINE, click))
@@ -362,11 +492,12 @@ class Renderer:
             inline(
                 pt,
                 f'<body style="{canvas_style};padding-top:{top if plan.preview else 0}px">{CSS}{body}{canvas_width}</body>',
-                lambda href: self.navigate(key, href),
+                layer.navigate,
             )
 
         stroke = rect(1, g.height, self.edge)
-        margin = f"margin:0 {g.margin}px 0 {0 if active else origin}px;"
+        margin_right = g.guide_margin if elastic else g.margin
+        margin = f"margin:0 {margin_right}px 0 {0 if active else origin}px;"
         spacer = None
         if plan.preview or not cell.get("outputs") or plan.folded:
             self.outputs.dependencies[key] = set()
@@ -383,22 +514,28 @@ class Renderer:
                 left = (
                     rect(g.stripe_left, g.height, d.canvas)
                     + rect(g.stripe_width, g.height, d.marker_color)
-                    + rect(g.origin - g.stripe_left - g.stripe_width, g.height, d.canvas)
+                    + rect(
+                        g.origin - g.stripe_left - g.stripe_width, g.height, d.canvas
+                    )
                 )
-            header = solid_image(g.frame, g.height, d.source_bg, self.edge)
+            header = stripe(
+                f'<div style="{margin}height:{g.height - 1}px;background-color:{d.source_bg};'
+                f'border-left:1px solid {self.edge};border-top:1px solid {self.edge};border-right:1px solid {self.edge}"></div>'
+            )
             inline(
                 head + 1,
-                f'<body style="{canvas_style};padding-top:{top}px">{left}{header}{rect(g.margin, g.height, d.canvas)}</body>',
+                f'<body style="{canvas_style};padding-top:{top}px">{header}{guide}</body>',
             )
             spacer = f"<body>{left}{stroke}{rect(g.padding - INLINE, g.height, d.source_bg)}</body>"
-            lines = v.lines(R(start, end + 1))
-            for line in lines:
-                inline(line.a, spacer)
-            badge = execution_badge(cell, *plan.execution) if plan.kind == "code" else "&nbsp;"
+            badge = (
+                execution_badge(cell, *plan.execution)
+                if plan.kind == "code"
+                else "&nbsp;"
+            )
             footer = stripe(
                 f'<div style="{margin}padding:3px {g.padding}px 0;background-color:{d.source_bg};'
                 f'border-left:1px solid {self.edge};border-right:1px solid {self.edge};border-bottom:1px solid {self.edge}">'
-                f'{badge}<div style="font-size:1px">{rect(g.inner, 1, d.source_bg)}</div></div>'
+                f'{badge}<div style="height:1px"></div></div>'
             )
         content = self.content(plan, cell)
         if content:
@@ -407,9 +544,10 @@ class Renderer:
             content = '<div style="font-size:0.48rem">&nbsp;</div>'
         panel(end + 1, footer + content)
         moving = bool(d.motion.until)
-        if moving:
-            self.deferred.add(key)
-        self.cells[key].paint(
+        lines = layer.source_lines(start, end, plan.source, spacer, self.buffer_change)
+        if not plan.last:
+            layer.extra = 0
+        layer.paint(
             g,
             panels,
             lines,
@@ -426,4 +564,5 @@ class Renderer:
                 gutter,
             ),
             moving,
+            self.background,
         )

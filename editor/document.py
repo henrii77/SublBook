@@ -95,7 +95,8 @@ class Notebook:
         self.set_notebook_path()
         v.clear_undo_stack()
         self.changes = projection.Changes(self)
-        self.draw()
+        # replace() has painted and aligned the first viewport already.
+        self.motion.size = tuple(map(int, v.viewport_extent()))
 
     def replace(self, keys, target):
         projection.replace(self, keys, target)
@@ -121,6 +122,9 @@ class Notebook:
     def draw(self):
         self.redraw = False
         if self.view.is_valid() and BOOKS.get(self.view.id()) is self:
+            # Respond quickly to the next drag after opening, scrolling or
+            # editing. Return to the normal idle rate after a quiet second.
+            self.motion.active_until = monotonic() + 1
             self.status()
             self.renderer.draw()
 
@@ -161,16 +165,16 @@ class Notebook:
 
     def status(self):
         label = os.path.basename(self.path) if self.path else "Untitled.ipynb"
-        self.view.set_name(("● " if self.saved != self.revision else "") + label)
-        self.view.set_status(
-            "subl_book",
-            self.invalid
-            or (
-                (self.session.choice or {}).get("label", "Select Python")
-                + " · "
-                + self.session.state
-            ),
+        name = ("● " if self.saved != self.revision else "") + label
+        if self.view.name() != name:
+            self.view.set_name(name)
+        status = self.invalid or (
+            (self.session.choice or {}).get("label", "Select Python")
+            + " · "
+            + self.session.state
         )
+        if self.view.get_status("subl_book") != status:
+            self.view.set_status("subl_book", status)
 
     def schedule(self):
         if not self.redraw:
@@ -412,14 +416,14 @@ class Notebook:
             sublime.set_clipboard(t.get("text", ""))
             sublime.status_message("SublBook • Copied available data")
         elif ev == "render":
-            self.renderer.outputs.complete(t)
-            self.schedule()
+            if self.renderer.outputs.complete(t):
+                self.schedule()
         elif ev in ("error", "lost"):
             if t.get("op") == "render":
-                self.renderer.outputs.complete(
+                if self.renderer.outputs.complete(
                     dict(key=t["key"], text="Preview unavailable • " + t["message"])
-                )
-                self.schedule()
+                ):
+                    self.schedule()
                 return
             if t.get("op") == "save" or ev == "lost":
                 self.saving = self.closing = False
@@ -527,28 +531,27 @@ def refresh_layout(token):
     delay = IDLE_MS
     for d in list(BOOKS.values()):
         v = d.view
-        if not v.is_valid() or not v.window():
+        window = v.window() if v.is_valid() else None
+        if not window:
             continue
-        window = v.window()
         group = window.get_view_index(v)[0]
         if group < 0 or window.active_view_in_group(group) != v:
             continue
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
-        if d.motion.until:
-            delay = FRAME_MS
+        delay = min(delay, d.motion.interval(now))
         if changed or settled or (not d.invalid and d.renderer.scrolled(now)):
             d.draw()
-        elif d.renderer.pending and not d.redraw and not d.invalid:
+        elif d.renderer.pending and not d.redraw and not d.invalid and not d.motion.until:
             d.renderer.drain()
         if now >= getattr(d, "next_check", 0) and not d.motion.until:
             d.next_check = now + 0.5
             sync_keyboard(d)
             check_style(d)
         if (d.renderer.pending and not d.motion.until) or now < d.renderer.scroll_until:
-            delay = FRAME_MS
+            delay = min(delay, FRAME_MS)
     if BOOKS:
         elapsed = int((monotonic() - now) * 1000)
-        sublime.set_timeout(lambda: refresh_layout(token), max(4, delay - elapsed))
+        sublime.set_timeout(lambda: refresh_layout(token), max(1, delay - elapsed))
 
 
 def check_style(d):

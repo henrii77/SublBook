@@ -94,10 +94,9 @@ def page_controls(page, output, action="columns", label="Columns"):
     )
 
 
-@lru_cache(maxsize=48)
-def table_preview(raw, width_px, em, bg, fg, anchor=0):
-    # Leave complex or oversized outputs to the isolated image renderer.
-    if len(raw) > 128000 or raw.lower().count("<table") != 1:
+@lru_cache(maxsize=16)
+def parsed_rows(raw):
+    if raw.lower().count("<table") != 1:
         return None
     parser = _Rows()
     try:
@@ -118,6 +117,21 @@ def table_preview(raw, width_px, em, bg, fg, anchor=0):
         for ch in val
     ):
         return None
+    return tuple(tuple(row) for row in rows)
+
+
+def table_preview(raw, width_px, em, bg, fg, anchor=0):
+    # Keep oversized bodies out of both caches. Page changes and resizes
+    # can share the same immutable parsed rows.
+    if len(raw) > 128000:
+        return None
+    rows = parsed_rows(raw)
+    if rows:
+        return _preview(rows, width_px, em, bg, fg, anchor)
+
+
+@lru_cache(maxsize=48)
+def _preview(rows, width_px, em, bg, fg, anchor):
     return render_rows(rows, width_px, em, bg, fg, anchor)
 
 

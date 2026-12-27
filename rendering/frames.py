@@ -7,6 +7,8 @@ from bisect import bisect_right
 WINDOW_THRESHOLD = 64
 PREFETCH = 8
 FRAME_MS = 16
+RESIZE_MS = 3
+ACTIVE_MS = 32
 IDLE_MS = 64
 SETTLE = 0.14
 BUDGET = 0.006
@@ -16,6 +18,12 @@ class Motion:
     def __init__(self):
         self.size = None
         self.until = 0
+        self.active_until = 0
+
+    def interval(self, now):
+        if self.until:
+            return RESIZE_MS
+        return ACTIVE_MS if now < self.active_until else IDLE_MS
 
     def sample(self, size, now):
         changed = self.size is not None and size != self.size

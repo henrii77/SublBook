@@ -23,7 +23,8 @@ def measure(doc, count):
     point = doc.model.parts[count // 2][2]
     view.set_viewport_position((0, view.text_to_layout(point)[1]), False)
     doc.draw()
-    assert key in doc.renderer.cells
+    if key not in doc.renderer.cells:
+        raise AssertionError("Target cell was not mounted")
     samples = []
     for i in range(21):
         start = perf_counter()
@@ -31,24 +32,27 @@ def measure(doc, count):
         edited = perf_counter()
         doc.draw()
         drawn = perf_counter()
-        assert not doc.invalid and doc.model.cells[key]["source"] == "x" * (i + 1) + "z = 0"
+        if doc.invalid or doc.model.cells[key]["source"] != "x" * (i + 1) + "z = 0":
+            raise AssertionError("Inserted text did not reach the notebook model")
         samples.append(((edited - start) * 1000, (drawn - edited) * 1000))
     view.run_command("insert", {"characters": "π🌍"})
-    assert doc.model.cells[key]["source"].startswith("x" * 21 + "π🌍")
+    if not doc.model.cells[key]["source"].startswith("x" * 21 + "π🌍"):
+        raise AssertionError("Unicode edit lost")
     view.run_command("undo")
-    assert doc.model.cells[key]["source"] == view.substr(
-        sublime.Region(*doc.model.parts[count // 2][2:])
-    )
+    region = sublime.Region(*doc.model.parts[count // 2][2:])
+    if doc.model.cells[key]["source"] != view.substr(region):
+        raise AssertionError("Undo left stale source")
     view.run_command("redo")
     before = list(doc.model.parts)
-    assert doc.sync() and before == list(doc.model.parts)
+    if not doc.sync() or before != list(doc.model.parts):
+        raise AssertionError("Cell positions drifted")
     if count == 100:
         doc.action("add", key)
-        assert len(doc.model.parts) == count + 1
-        view.run_command("undo")
-        assert len(doc.model.parts) == count and not doc.invalid
-        view.run_command("redo")
-        assert len(doc.model.parts) == count + 1 and not doc.invalid
+        for action, expected in (("add", count + 1), ("undo", count), ("redo", count + 1)):
+            if action != "add":
+                view.run_command(action)
+            if len(doc.model.parts) != expected or doc.invalid:
+                raise AssertionError(f"Wrong cell count after {action}")
     timings = [(round(median(s), 3), round(sorted(s)[-2], 3)) for s in zip(*samples)]
     print(
         count,

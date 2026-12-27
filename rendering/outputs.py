@@ -51,17 +51,20 @@ class Outputs:
         self.index = index
         self.cache = {}
         self.dependencies = {}
+        self.visible = set()
         self.waiting = OrderedDict()
         self.inflight = set()
         self.heights = OrderedDict()
         self.table_anchors = {}
         self.table_images = {}
+        self.fingerprints = {}
 
     def forget(self, key, keep_page=False):
         self.dependencies.pop(key, None)
-        for mapping in (
-            (self.table_images,) if keep_page else (self.table_anchors, self.table_images)
-        ):
+        mappings = [self.fingerprints, self.table_images]
+        if not keep_page:
+            mappings.append(self.table_anchors)
+        for mapping in mappings:
             for slot in list(mapping):
                 if slot[0] == key:
                     del mapping[slot]
@@ -76,21 +79,32 @@ class Outputs:
     def pump(self):
         # Leave most work cancellable on the editor side during a rapid scroll.
         while self.waiting and len(self.inflight) < 4:
-            key, (op, payload) = self.waiting.popitem(last=False)
+            key = next(iter(self.waiting))
+            if len(self.waiting) > 1 and self.visible:
+                visible = set().union(*(self.dependencies.get(k, ()) for k in self.visible))
+                key = next((k for k in self.waiting if k in visible), key)
+            op, payload = self.waiting.pop(key)
             self.inflight.add(key)
             self.session.worker.send(op, key=key, **payload)
 
     def complete(self, message):
         key = message["key"]
         self.inflight.discard(key)
-        self.pump()
+        if self.waiting:
+            self.collect()
+            self.pump()
         if key not in self.cache:
-            return
+            return False
         self.cache[key] = message
-        self.index.dirty.update(k for k, deps in self.dependencies.items() if key in deps)
+        owners = [k for k, deps in self.dependencies.items() if key in deps]
+        self.index.dirty.update(owners)
+        return bool(owners)
 
-    def preview(self, owner, op, **kw):
-        key = hashlib.sha256(json.dumps(kw).encode()).hexdigest()
+    def preview(self, owner, op, *, fingerprint=None, **kw):
+        # The potentially large image/table is already represented by its
+        # digest. Only small per-request inputs like page and theme vary.
+        identity = kw if fingerprint is None else dict(kw, output=fingerprint)
+        key = hashlib.sha256(json.dumps([op, identity], sort_keys=True).encode()).hexdigest()
         self.dependencies.setdefault(owner, set()).add(key)
         if key not in self.cache:
             self.cache[key] = None
@@ -99,13 +113,25 @@ class Outputs:
                 self.pump()
         return self.cache[key] or {}
 
-    def render(self, k, outputs, theme, layout):
+    def fingerprint(self, slot, output, revision):
+        cached = self.fingerprints.get(slot)
+        if cached and cached[0] == revision and cached[1] is output:
+            return cached[2]
+        digest = hashlib.sha256(json.dumps(output).encode()).hexdigest()
+        if cached and cached[2] != digest:
+            self.table_images.pop(slot, None)
+        self.fingerprints[slot] = revision, output, digest
+        return digest
+
+    def render(self, k, outputs, theme, layout, revision=None):
         columns = layout.columns
         sections = []
         for j, out in enumerate(outputs[:40]):
             raw = out.get("data", {}).get("text/html")
             slot = (k, j)
-            if out.get("output_type") == "stream":
+            stream = out.get("output_type") == "stream"
+            fingerprint = None if stream or revision is None else self.fingerprint(slot, out, revision)
+            if stream:
                 item = dict(text=stream_preview(out["text"]), error=out.get("name") == "stderr")
             elif raw:
                 anchor = self.table_anchors.get(slot, 0)
@@ -113,6 +139,7 @@ class Outputs:
                     k,
                     "render",
                     output=out,
+                    fingerprint=fingerprint,
                     theme=dict(theme, anchor=anchor, em=layout.em),
                 )
                 # Keep the previous page in place while the worker draws its replacement.
@@ -121,7 +148,7 @@ class Outputs:
                 else:
                     item = self.table_images.get(slot)
             else:
-                item = self.preview(k, "render", output=out)
+                item = self.preview(k, "render", output=out, fingerprint=fingerprint)
             if not item:
                 # Leave space while the asynchronous rich preview is in flight.
                 padding = 72 if raw or "image/png" in out.get("data", {}) else 8

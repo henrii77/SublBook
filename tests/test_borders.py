@@ -32,12 +32,16 @@ class Borders(unittest.TestCase):
         view.layout_to_text.return_value = 86
         view.substr.return_value = "x" * 32
 
-        for _ in range(2):  # First paint and cached wrap positions.
+        for attempt in range(2):  # First paint and cached wrap positions.
             view.reset_mock()
             layer.paint(layout, [], [line, blank], "left", "right", "#303030",
                         None, layout, False)
-            self.assertEqual(view.add_regions.call_args.args[1], [(86, None), (87, None)])
-            self.assertEqual(len(view.add_regions.call_args.kwargs["annotations"]), 2)
+            if attempt:
+                view.add_regions.assert_not_called()
+                view.erase_regions.assert_not_called()
+            else:
+                self.assertEqual(view.add_regions.call_args.args[1], [(86, None), (87, None)])
+                self.assertEqual(len(view.add_regions.call_args.kwargs["annotations"]), 2)
             self.assertEqual([c.args[1] for c in view.add_phantom.call_args_list],
                              [(85, None), (85, None)])
 
