@@ -71,7 +71,7 @@ class Borders(unittest.TestCase):
 
         view.text_to_layout.side_effect = position
         layout = Layout.measure(945, 22, 10, 0, {})
-        breaks = list(layer.wrap_rows(line, layout, "left", "right", "tail", [], 0))
+        breaks = list(layer.wrap_rows(line, layout, "left", "right", [], 0))
         self.assertEqual(breaks, [(84, 35)])
         self.assertEqual([c.args[0] for c in view.erase_phantom_by_id.call_args_list], [2, 1])
 

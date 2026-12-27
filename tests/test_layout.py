@@ -20,9 +20,17 @@ class Geometry(unittest.TestCase):
                     self.assertEqual(g.text_left + g.inner + g.padding, g.right)
                     self.assertLessEqual(g.output_width, g.inner)
                     center, style, size = g.ruler[0]
-                    self.assertEqual((style, size), ("solid", 24))
-                    self.assertAlmostEqual(center * em + size / 2, g.total + INLINE)
-                    self.assertLessEqual(g.right + 1 + g.tail + INLINE + em, g.total)
+                    self.assertEqual(style, "solid")
+                    self.assertAlmostEqual(center * em - size / 2, g.right + INLINE - 1)
+                    self.assertGreaterEqual(center * em + size / 2, g.total + INLINE + 32)
+
+    def test_canvas_covers_the_margin_between_resize_callbacks(self):
+        for margin in (1, 18, 24, 100):
+            g = Layout.measure(945, 24, 10.2, 0, {"cell_margin": margin})
+            center, _, width = g.ruler[0]
+            left = center * g.em - width / 2
+            self.assertLessEqual(left, g.right + INLINE)
+            self.assertGreaterEqual(left + width, g.total + INLINE + 32)
 
     def test_preview_fits_beside_fold_marker_and_caret(self):
         for width in (375, 960, 1905):
@@ -89,6 +97,7 @@ class Invalidation(unittest.TestCase):
             for key in "abc"
         ]
         current, changed, removed = self.index.diff(self.plans, "theme")
+        self.assertFalse(removed)
         self.assertEqual(changed, set("abc"))
         self.index.commit(current, "theme")
 

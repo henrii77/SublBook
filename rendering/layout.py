@@ -7,6 +7,8 @@ from math import ceil
 INLINE = 5
 # The canvas body uses a negative right margin to overlap the native inset.
 CANVAS_OVERLAP = INLINE + 1
+# Cover newly exposed pixels between a native resize and the next draw.
+CANVAS_BLEED = 64
 
 
 def pixels(value, default):
@@ -102,11 +104,6 @@ class Layout:
         return self.total - self.margin - 1
 
     @property
-    def tail(self):
-        # Automatic wrapping needs room for a caret beyond the decoration.
-        return self.margin - INLINE - 1 - ceil(self.em)
-
-    @property
     def preview_width(self):
         # Reserve the caret and both inline insets once. The negative CSS
         # margin already removes part of the painted width from the row.
@@ -129,8 +126,14 @@ class Layout:
 
     @property
     def ruler(self):
-        center = self.total + INLINE - self.margin / 2
-        return [[center / self.em, "solid", self.margin]] if self.margin else []
+        if not self.margin:
+            return []
+        # Start two pixels under the frame to absorb Sublime's ruler
+        # rounding. The border is drawn on top. The scrollbar clips the
+        # far side, even while the viewport grows between callbacks.
+        width = self.margin + CANVAS_BLEED
+        left = self.right + INLINE - 1
+        return [[(left + width / 2) / self.em, "solid", width]]
 
     @property
     def stripe_left(self):

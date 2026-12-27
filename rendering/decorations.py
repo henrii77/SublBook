@@ -157,9 +157,8 @@ class Decorations:
         if len(self.mounted) != len(lines) and self.lines:
             self.mount(range(len(self.lines)))
         self.view.erase_phantoms(self.wrap)
-        tail = rect(layout.tail, layout.height, color)
         if self.wrap_ranges and moving and geometry[1:] == previous[1:]:
-            if self.reuse_continuations(layout, lines, stroke, tail):
+            if self.reuse_continuations(layout, lines, stroke):
                 return
             self.view.erase_phantoms(self.wrap)
             self.breaks.clear()
@@ -174,7 +173,7 @@ class Decorations:
             cached = self.breaks.get(row) or None
             ids = []
             if cached is None and self.lines and line.size() > 2 * layout.columns:
-                breaks = self.token_wraps(line, layout, spacer, stroke, tail)
+                breaks = self.token_wraps(line, layout, spacer, stroke)
                 if breaks:
                     self.breaks[row] = breaks
                     x = layout.right - breaks[0][1]
@@ -186,14 +185,12 @@ class Decorations:
             for reserve in (0, layout.em, 2 * layout.em):
                 if cached is None:
                     breaks = list(
-                        self.wrap_rows(line, layout, spacer, stroke, tail, ids, reserve)
+                        self.wrap_rows(line, layout, spacer, stroke, ids, reserve)
                     )
                 else:
                     breaks = cached
                     for offset, gap in breaks:
-                        self.place_wrap(
-                            line.begin() + offset, gap, spacer, stroke, tail, ids
-                        )
+                        self.place_wrap(line.begin() + offset, gap, spacer, stroke, ids)
                 complete = cached is not None or all(
                     gap is not None for _, gap in breaks
                 )
@@ -231,13 +228,15 @@ class Decorations:
         else:
             self.view.erase_regions(self.name)
 
-    def right_edge(self, point, gap, stroke, tail):
-        body = f'<body style="padding-left:{gap}px">{stroke}{tail}</body>'
+    def right_edge(self, point, gap, stroke):
+        # Leave the margin to the canvas ruler. An inline fill here can
+        # push the spacer onto its own row before the next resize callback.
+        body = f'<body style="padding-left:{gap}px">{stroke}</body>'
         return self.view.add_phantom(self.wrap, R(point), body, sublime.LAYOUT_INLINE)
 
-    def place_wrap(self, point, gap, spacer, stroke, tail, ids):
+    def place_wrap(self, point, gap, spacer, stroke, ids):
         if gap is not None:
-            ids.append(self.right_edge(point, gap, stroke, tail))
+            ids.append(self.right_edge(point, gap, stroke))
         # An empty range sorts before the one-character range, even after
         # replacing just the right edge. Both begin at the same caret.
         ids.append(
@@ -278,7 +277,7 @@ class Decorations:
         ):
             self.wrap_ranges[row] = (x, x + int(distance * layout.em) - 1)
 
-    def reuse_continuations(self, layout, lines, stroke, tail):
+    def reuse_continuations(self, layout, lines, stroke):
         # Keep the left spacers only if all wrapped rows were measured
         # fixed-width runs, and no other row now needs a wrap.
         limit = layout.right - layout.padding
@@ -291,7 +290,7 @@ class Decorations:
             start = lines[row].begin()
             self.breaks[row] = [(offset, gap) for offset, _ in self.breaks[row]]
             for offset, _ in self.breaks[row]:
-                self.right_edge(start + offset, gap, stroke, tail)
+                self.right_edge(start + offset, gap, stroke)
         return all(
             self.check_breaks(lines[row], self.breaks[row], x, layout)
             for row, (x, _) in self.wrap_ranges.items()
@@ -318,7 +317,7 @@ class Decorations:
                 return False
         return True
 
-    def token_wraps(self, line, layout, spacer, stroke, tail):
+    def token_wraps(self, line, layout, spacer, stroke):
         """Try a single batch for long runs of fixed-width text.
 
         Read the first actual break from the editor. Only predict inside one
@@ -349,13 +348,13 @@ class Decorations:
         breaks = [(offset, gap) for offset in range(step, line.size(), step)]
         ids = []
         for offset, gap in breaks:
-            self.place_wrap(start + offset, gap, spacer, stroke, tail, ids)
+            self.place_wrap(start + offset, gap, spacer, stroke, ids)
         if self.check_breaks(line, breaks, x, layout):
             return breaks
         for phantom in ids:
             v.erase_phantom_by_id(phantom)
 
-    def wrap_rows(self, line, layout, spacer, stroke, tail, ids, reserve):
+    def wrap_rows(self, line, layout, spacer, stroke, ids, reserve):
         v = self.view
         height, em, right = layout.height, layout.em, layout.right
         if layout.inner < 2 * em:
@@ -389,7 +388,7 @@ class Decorations:
                 x, previous_y = v.text_to_layout(start)
                 gap = round(right - x) if previous_y < y and x <= right else None
                 checkpoint = len(ids)
-                self.place_wrap(start, gap, spacer, stroke, tail, ids)
+                self.place_wrap(start, gap, spacer, stroke, ids)
                 if v.text_to_layout(start + 1)[1] <= y or start <= minimum:
                     break
                 while len(ids) > checkpoint:

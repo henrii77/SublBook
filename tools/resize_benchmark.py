@@ -78,6 +78,18 @@ def wait_for_layout(doc):
         yield 16
 
 
+def check_view(window, doc):
+    view = doc.view
+    if (
+        not view.is_valid()
+        or doc.revision
+        or window.num_groups() != 2
+        or window.active_view_in_group(0) != view
+        or window.views_in_group(1)
+    ):
+        raise RuntimeError("Benchmark view lost focus")
+
+
 def sweep(window, doc, scenario, samples, profile=False):
     view = doc.view
     window.set_layout(split(0.88))
@@ -112,14 +124,7 @@ def sweep(window, doc, scenario, samples, profile=False):
     doc.draw = observe
     try:
         for i in range(1, samples + 1):
-            if (
-                not view.is_valid()
-                or doc.revision
-                or window.num_groups() != 2
-                or window.active_view_in_group(0) != view
-                or window.views_in_group(1)
-            ):
-                raise RuntimeError("Benchmark view lost focus")
+            check_view(window, doc)
             start = clock()
             window.set_layout(split(0.88 - 0.004 * (30 - abs(i % 60 - 30))))
             width = int(view.viewport_extent()[0])
@@ -178,6 +183,62 @@ def sweep(window, doc, scenario, samples, profile=False):
     }
 
 
+def continuation_errors(doc):
+    """Count first glyphs displaced from their expected continuation row."""
+    renderer = doc.renderer
+    layout = renderer.layout
+    position = doc.view.text_to_layout
+    misplaced = checked = 0
+    for key, _, start, _ in doc.model.parts:
+        layer = renderer.cells[key]
+        origin, y = position(start)
+        for offset, _ in layer.breaks.get(0, ()):
+            x, actual = position(start + offset + 1)
+            y += layout.height
+            checked += 1
+            if actual != y or abs(x - origin - layout.em) > 1:
+                misplaced += 1
+    if not checked:
+        raise RuntimeError("Narrow the test window until the long strings wrap")
+    return misplaced, checked
+
+
+def check_wraps(window, doc, font):
+    """Check the native layout before SublBook gets its resize callback."""
+    view = doc.view
+    window.set_layout(split(0.88))
+    window.focus_view(view)
+    doc.init()
+    view.settings().set("font_size", font)
+    yield 400
+    yield from wait_for_layout(doc)
+    frames = before = after = positions = 0
+    for i in range(1, 61):
+        check_view(window, doc)
+        # Keep the motion path active. No timer can run between set_layout
+        # and the two probes on the editor thread.
+        doc.motion.until = clock() + 0.14
+        window.set_layout(split(0.88 - 0.004 * (30 - abs(i - 30))))
+        view.viewport_extent()
+        errors, checked = continuation_errors(doc)
+        frames += bool(errors)
+        before += errors
+        positions += checked
+        doc.draw()
+        after += continuation_errors(doc)[0]
+        if i % 5 == 0:
+            yield 1
+    return {
+        "font": font,
+        "em": doc.renderer.layout.em,
+        "frames": 60,
+        "frames_with_displaced_rows": frames,
+        "positions_checked": positions,
+        "displaced_before_draw": before,
+        "displaced_after_draw": after,
+    }
+
+
 def run(
     version="SublBook",
     samples=200,
@@ -186,8 +247,9 @@ def run(
     report=print,
     done=None,
     profile=False,
+    verify_wraps=False,
 ):
-    """Report [median, p95] in milliseconds. Use an empty test window."""
+    """Time resize sweeps or check wrapped positions in an empty window."""
     if samples < 1:
         raise ValueError("Expected at least one sample")
     module = sys.modules[version + ".editor.document"]
@@ -201,7 +263,13 @@ def run(
         window.new_file().set_scratch(True)
 
     def trials():
-        for scenario in ("code", "wrap", "bike", "tall"):
+        scenarios = ("code", "wrap", "bike", "tall")
+        cases = (
+            [("wrap", size) for size in (12, 17, 24)]
+            if verify_wraps
+            else [(name, None) for name in scenarios]
+        )
+        for scenario, font in cases:
             if window.num_groups() != 1 or any(
                 v.size() or v.file_name() for v in window.views()
             ):
@@ -209,7 +277,10 @@ def run(
             view = window.new_file()
             doc = module.Notebook(view, fixture(module, scenario), None, None)
             try:
-                result = yield from sweep(window, doc, scenario, samples, profile)
+                if verify_wraps:
+                    result = yield from check_wraps(window, doc, font)
+                else:
+                    result = yield from sweep(window, doc, scenario, samples, profile)
                 report(dict(package=version, **result))
             finally:
                 if view.is_valid() and doc.revision == 0:

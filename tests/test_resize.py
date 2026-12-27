@@ -113,7 +113,7 @@ class Frames(unittest.TestCase):
             200: (345, 44),
         }
         view.text_to_layout.side_effect = positions.__getitem__
-        args = (Region(0, 200), self.g, "left", "right", "tail")
+        args = (Region(0, 200), self.g, "left", "right")
         self.assertEqual(self.layer.token_wraps(*args), [(85, 25), (170, 25)])
         positions[170] = (880, 22)
         self.assertIsNone(self.layer.token_wraps(*args))
@@ -166,6 +166,12 @@ class Frames(unittest.TestCase):
             [layer.wrap, layer.wrap],
         )
         view.layout_to_text.assert_not_called()
+        # Adding a canvas image after the stroke can wrap it to another
+        # row on a small shrink, before the renderer gets a resize event.
+        for call in view.add_phantom.call_args_list:
+            self.assertEqual(
+                call.args[2], '<body style="padding-left:23px">edge</body>'
+            )
 
         # Even if the breaks appear unchanged, a displaced first glyph
         # invalidates the fast path. Re-measure before displaying the row.
@@ -194,9 +200,7 @@ class Frames(unittest.TestCase):
         layer.measure_word(0, line, layer.breaks[0][0], g)
 
         def reuse(width):
-            return layer.reuse_continuations(
-                replace(g, width=width), [line], "edge", "tail"
-            )
+            return layer.reuse_continuations(replace(g, width=width), [line], "edge")
 
         self.assertTrue(reuse(944))
         self.assertFalse(reuse(915))  # the space no longer fits
