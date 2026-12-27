@@ -196,12 +196,6 @@ class Renderer:
             margin = -INLINE - layout.fold
             if v.settings().get("margin") != margin:
                 v.settings().set("margin", margin)
-        # Annotations leave an inset against the scrollbar. Keep its canvas
-        # backing in place throughout the drag, including between source rows.
-        ruler = layout.ruler
-        if d.scheme_files and ruler != self.ruler:
-            self.ruler = ruler
-            v.settings().set("rulers", ruler)
         style = v.style()
         foreground = style["foreground"]
         self.background = style["background"]
@@ -248,6 +242,25 @@ class Renderer:
                 and layer.line_state[:2] != (start, end)
             ):
                 changed.add(key)
+        # A ruler update invalidates native settings. When every mounted
+        # source row fits, its existing annotation covers small width changes.
+        # Wrapped rows have no trailing annotation. Outputs can introduce a
+        # half-pixel gap between panels, so both need the exact margin.
+        if (
+            d.motion.until
+            and not changed
+            and not removed
+            and not self.pending
+            and not self.output_html
+            and not d.markdown_previews
+            and self.covered_margin(layout)
+        ):
+            ruler = layout.covered_ruler(self.ruler)
+        else:
+            ruler = layout.ruler
+        if d.scheme_files and ruler != self.ruler:
+            self.ruler = ruler
+            v.settings().set("rulers", ruler)
         # A cache entry belongs to one native view and a single generation
         # of its anchors, folds, styling, content and active-cell decoration.
         if self.wraps.entries and (
@@ -296,6 +309,17 @@ class Renderer:
         if v.settings().get("subl_book_command") and getattr(d, "align_pending", False):
             d.align_pending = False
             d.align_cell()
+
+    def covered_margin(self, layout):
+        limit = layout.right - layout.padding
+        return all(
+            layer.lines
+            and layer.unwrapped is not None
+            and layer.unwrapped <= limit
+            and not layer.extra
+            and layer.guide is not None
+            for layer in self.cells.values()
+        )
 
     def needs_width(self, key):
         layer = self.cells.get(key)

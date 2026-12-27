@@ -142,6 +142,26 @@ class Layout:
         left = self.right + INLINE - 1
         return [[(left + width / 2) / self.em, "solid", width]]
 
+    def covered_ruler(self, previous):
+        """Keep the ruler underneath the overlapping panel and annotation."""
+        if not previous or self.guide is None:
+            return self.ruler
+        # Annotations stop at the native inset. Guides also reserve the
+        # caret width. Leave another inset to absorb motion between draws.
+        overlap = min(self.guide_margin, self.margin - INLINE - 1)
+        slack = min(8, overlap - INLINE)
+        center, _, width = previous[0]
+        if slack < 1 or width != self.margin + CANVAS_BLEED:
+            return self.ruler
+        left = self.right + INLINE - 1
+        offset = round(center * self.em - width / 2) - left
+        if 0 <= offset <= slack:
+            return previous
+        # Reset on the leading side so a reversal can reuse the same ruler.
+        if offset < 0:
+            left += slack
+        return [[(left + width / 2) / self.em, "solid", width]]
+
     @property
     def stripe_left(self):
         return self.fold + self.margin // 2

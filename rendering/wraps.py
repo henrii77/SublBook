@@ -52,6 +52,28 @@ def measure(layer, layout, expected=None):
     return tuple(rows)
 
 
+def same_columns(row, text, old, layout):
+    """Check both native wrapping and the inner text limit for ASCII code."""
+    origin, em = row.origin, old.em
+
+    def columns(px):
+        return int((px - origin + 0.499) / em)
+
+    if columns(old.total + INLINE) != columns(layout.total + INLINE) or columns(
+        old.right - old.padding
+    ) != columns(layout.right - layout.padding):
+        return False
+    start = 0
+    for offset, gap in row.breaks:
+        x = old.right - gap
+        if x > layout.right - layout.padding or x != round(
+            origin + (offset - start) * em
+        ):
+            return False
+        start = offset
+    return row.end == round(origin + (len(text) - start) * em)
+
+
 def predict(row, text, old, layout):
     """Only extrapolate a measured, monospaced row with unambiguous breaks."""
     if (
@@ -69,29 +91,36 @@ def predict(row, text, old, layout):
     if any(abs(x - origin - em) > 1 for x in row.first):
         return
 
-    # For words, require the full previous sequence of breaks. In particular
-    # never infer a Python punctuation boundary from the remaining space.
-    if (
-        row.interval
-        or not text.replace(" ", "").isalpha()
-        or any(len(word) > 31 for word in text.split())
-    ):
+    if row.interval or row.end > limit:
         return
-    start = 0
-    for offset, gap in row.breaks:
-        stop = start + columns
-        if stop >= len(text) or wrap_position(text[stop - 32 : stop], stop) != offset:
+    if text.replace(" ", "").isalpha():
+        # For plain words we can check the complete sequence of word breaks.
+        if any(len(word) > 31 for word in text.split()):
             return
-        x = old.right - gap
-        if (
-            text[offset - 1] != " "
-            or x > limit
-            or abs(x - origin - (offset - start) * em) > 1
-        ):
+        start = 0
+        for offset, gap in row.breaks:
+            stop = start + columns
+            if (
+                stop >= len(text)
+                or wrap_position(text[stop - 32 : stop], stop) != offset
+            ):
+                return
+            x = old.right - gap
+            if (
+                text[offset - 1] != " "
+                or x > limit
+                or abs(x - origin - (offset - start) * em) > 1
+            ):
+                return
+            start = offset
+        if start + columns < len(text):
             return
-        start = offset
-    if start + columns < len(text) or row.end > limit:
-        return
+    else:
+        # Sublime can break code at punctuation before SublBook searches
+        # for a space at the padded edge. Keep the *measured* boundaries
+        # only while both widths admit the same number of whole glyphs.
+        if layout.fold or not same_columns(row, text, old, layout):
+            return
     splits = tuple((off, gap + layout.right - old.right) for off, gap in row.breaks)
     return row._replace(breaks=splits)
 

@@ -32,6 +32,32 @@ class Geometry(unittest.TestCase):
             self.assertLessEqual(left, g.right + INLINE)
             self.assertGreaterEqual(left + width, g.total + INLINE + 32)
 
+    def test_covered_ruler_stays_inside_both_canvas_insets(self):
+        for em in (7, 10.2, 14.4, 19.2):
+            for margin in (0, 8, 12, 18, 24, 36):
+                for step in (1, 4, 15):
+                    previous = None
+                    widths = list(range(910, 760, -step))
+                    updates = 0
+                    for width in widths + widths[::-1]:
+                        g = Layout.measure(width, 24, em, 0, {"cell_margin": margin})
+                        ruler = g.covered_ruler(previous)
+                        updates += ruler != previous
+                        previous = ruler
+                        if ruler == g.ruler:
+                            continue
+                        center, style, size = ruler[0]
+                        offset = center * em - size / 2 - (g.right + INLINE - 1)
+                        self.assertEqual(style, "solid")
+                        self.assertGreaterEqual(round(offset), 0)
+                        self.assertLessEqual(round(offset) + INLINE, g.guide_margin)
+                        self.assertLessEqual(
+                            round(offset) + INLINE, margin - INLINE - 1
+                        )
+                        self.assertGreater(center * em + size / 2, g.total + INLINE)
+                    if margin == 24 and step == 1:
+                        self.assertLess(updates, len(widths) // 2)
+
     def test_preview_fits_beside_fold_marker_and_caret(self):
         for width in (375, 960, 1905):
             for em in (6, 7, 9, 10.8, 12, 16.8, 19.2):

@@ -1,5 +1,7 @@
 # Wrapped lines during resize
 
+The [follow-up report](resize-columns.md) covers the later changes for punctuation and unwrapped rows. The results below describe the first version of the experiment at `3e9bffb`.
+
 This experiment compares `experiment/wrapped-resize` with `main` at `59fb6ee`. The largest repeatable gain was in plain prose. Median redraw fell from 11.45 to 6.08 ms (1.88×). Python and Unicode saw small overall changes. Long strings and URLs were slower in the event-loop test. The results do not establish a general 2× improvement or smoother presentation.
 
 This branch changes how SublBook updates inline decorations. Text, cursor positions, selection, syntax, Markdown source, undo and Vintage commands still belong to Sublime.

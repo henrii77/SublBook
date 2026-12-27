@@ -2,6 +2,7 @@
 
 Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
 Use mode="sweep" for 60 event-loop changes per workload without tracing.
+Use mode="columns" to compare code positions on successive nearby widths.
 Isolation removes decorations only on disposable fixtures. Trace mode drives real
 split changes on the editor thread. Neither mode measures display presentation.
 """
@@ -17,11 +18,31 @@ import sublime
 bench = runpy.run_path(str(Path(__file__).with_name("resize_benchmark.py")))
 SCENARIOS = ("python", "wrap", "url", "mixed", "prose", "unicode", "bike")
 
+COLUMN_CASES = {
+    "index": "    result = (" + " + ".join(f"item[{i}].value" for i in range(32)) + ")",
+    "fields": "  values = [" + ", ".join(f"instance.field{i}" for i in range(30)) + "]",
+    "operators": "  return " + " and ".join(f"a.b < x{i} or i != 4" for i in range(22)),
+    "comment": "# "
+    + ' This sentence has a quote, "quoted"; and a line of source (x = 10). ' * 7,
+    "query": "SELECT " + ", ".join(f"table.col_{i}" for i in range(45)) + " FROM t",
+    "strings": 'url = "https://host/' + "x" * 200 + '" + name + "?' + "a" * 240 + '"',
+    "json": "    " + json.dumps({str(i): ["one", "two", i] for i in range(14)}),
+    "arrows": "    " + " -> ".join(f"x.abc[{i}]" for i in range(38)),
+    "predicates": "{'predicate':"
+    + ",".join(f"(({i}==0||{i}>=2) ? 0 : {i})" for i in range(17))
+    + "}",
+    "numbers": "    test = [" + ("a " * 15 + "10.2e11, ") * 13 + "]",
+}
+
 
 def fixture(module, scenario):
     if scenario in ("wrap", "bike", "code", "tall"):
         return bench["fixture"](module, scenario)
     book = bench["fixture"](module, "wrap")
+    if scenario in COLUMN_CASES:
+        book["cells"] = book["cells"][:1]
+        book["cells"][0]["source"] = COLUMN_CASES[scenario]
+        return book
     source = {
         "python": "    values = ["
         + ", ".join(f"instance.field{i}" for i in range(68))
@@ -93,7 +114,11 @@ def cases(window, module, mode, scenarios, report):
             "borders",
             "indents",
         )
-        for group in groups if mode == "isolate" else ("all",):
+        if mode == "columns":
+            groups = (17, 12, 20)
+        elif mode != "isolate":
+            groups = ("all",)
+        for group in groups:
             if window.num_groups() != 1 or any(
                 v.size() or v.file_name() for v in window.views()
             ):
@@ -118,6 +143,13 @@ def cases(window, module, mode, scenarios, report):
                 window.set_layout(bench["split"](0.88))
                 window.focus_view(v)
                 doc.init()
+                if mode == "columns":
+                    v.settings().set("font_size", group)
+                    yield 300
+                    yield from bench["wait_for_layout"](doc)
+                    result = yield from check_columns(window, doc)
+                    report({"scenario": scenario, "font": group, "samples": result})
+                    continue
                 if scenario == "bike":
                     for key, cell in doc.model.cells.items():
                         if cell["cell_type"] == "markdown":
@@ -152,7 +184,7 @@ def run(
     report=print,
     done=None,
 ):
-    if mode not in ("isolate", "trace", "sweep", "check"):
+    if mode not in ("isolate", "trace", "sweep", "check", "columns"):
         raise ValueError(mode)
     module = sys.modules[version + ".editor.document"]
     steps = cases(
@@ -162,6 +194,7 @@ def run(
         scenarios
         or {
             "isolate": ("wrap",),
+            "columns": tuple(COLUMN_CASES),
             "trace": SCENARIOS,
             "check": SCENARIOS[:-1],
             "sweep": (*SCENARIOS, "code", "tall"),
@@ -293,6 +326,32 @@ def trace(window, doc):
         "counts": counts,
         "settle_ms": 1000 * (settled - changes[-1][0]),
     }
+
+
+def check_columns(window, doc):
+    """Capture both sides of each break on narrowing and reversal."""
+    v, r = doc.view, doc.renderer
+    key, _, start, end = doc.model.parts[0]
+    samples = []
+    for delta in (*range(1, 38), *range(39, 83, 2), *range(80, 1, -3)):
+        bench["check_view"](window, doc)
+        doc.motion.until = clock() + 5
+        window.set_layout(bench["split"](0.88 - delta / 1032))
+        width = v.viewport_extent()[0]
+        doc.draw()
+        if doc.invalid or r.layout != r.measure():
+            raise RuntimeError("Unexpected layout during column check")
+        pos = v.text_to_layout
+        points = [
+            (offset, gap, pos(start + offset), pos(start + offset + 1))
+            for offset, gap in r.cells[key].breaks.get(0, ())
+        ]
+        if not points:
+            raise RuntimeError("Narrow the window until the fixture wraps")
+        samples.append((width, pos(start), pos(end), points))
+        if len(samples) % 6 == 0:
+            yield 1
+    return samples
 
 
 def check_geometry(window, doc):

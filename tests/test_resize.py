@@ -102,6 +102,52 @@ class WrappedResize(unittest.TestCase):
         for suffix in ("\t", "é", "=", "🐈", "w" * 32):
             self.assertIsNone(predict(row, text + suffix, self.g, move))
 
+    def test_code_can_reuse_breaks_only_within_both_column_limits(self):
+        row = self.cache.entries[self.layer.name, self.g][0][0]
+        text = "a.b, " * 18
+        # This geometry fits 46 native columns and 41 inside the frame.
+        new = replace(self.g, width=503)
+        reused = predict(row, text, self.g, new)
+        self.assertEqual(reused.breaks, ((40, 33), (80, 33)))
+        self.assertEqual(predict(reused, text, new, self.g), row)
+        # 499 crosses only the native boundary. 506 crosses only the padded
+        # boundary. The previous break offsets would still fit in both cases.
+        for width in (499, 506):
+            self.assertIsNone(predict(row, text, self.g, replace(new, width=width)))
+        for other in (
+            row._replace(end=row.end + 1),
+            row._replace(breaks=((40, 31), (80, 30))),
+            row._replace(interval=(445, 455)),
+        ):
+            self.assertIsNone(predict(other, text, self.g, new))
+        for char in ("界", "é", "\t"):
+            self.assertIsNone(predict(row, char + text[1:], self.g, new))
+        self.assertIsNone(predict(row, text, self.g, replace(new, fold=10)))
+
+    def test_fractional_em_rounds_native_and_padded_limits_separately(self):
+        old = replace(self.g, width=897, em=10.2)
+        row = Row(45, 147, ((65, 164), (133, 133)), (55, 55), None)
+        text = "item.field, " * 11 + "item.value1"
+        self.assertIsNotNone(predict(row, text, old, replace(old, width=898)))
+        self.assertIsNone(predict(row, text, old, replace(old, width=896)))
+
+    def test_covered_margin_requires_every_mounted_row_to_fit(self):
+        renderer = Renderer(SimpleNamespace(view=self.view, session=Mock()))
+        layer = self.layer
+        layer.breaks.clear()
+        layer.unwrapped = self.g.right - self.g.padding
+        renderer.cells["a"] = layer
+        self.assertTrue(renderer.covered_margin(self.g))
+        self.assertFalse(renderer.covered_margin(replace(self.g, width=499)))
+        for name, bad in (
+            ("extra", 24),
+            ("guide", None),
+            ("unwrapped", None),
+            ("lines", []),
+        ):
+            with self.subTest(name=name), patch.object(layer, name, bad):
+                self.assertFalse(renderer.covered_margin(self.g))
+
     def test_exact_reversal_does_not_reuse_ids_or_assume_glyph_width(self):
         layer = self.layer
         self.positions[41] = (65, 20)
@@ -682,7 +728,21 @@ class Frames(unittest.TestCase):
         renderer.paint.assert_not_called()
         layer.follows_width.assert_called_once()
         settings.set.assert_called_with("rulers", replace(self.g, width=944).ruler)
+        # Once all rows fit, keep a covered ruler until an output could
+        # expose the source background between adjacent panels.
+        layer.lines = [Region(2, 3)]
+        layer.unwrapped = 55
+        layer.extra = 0
+        layer.guide = self.g.guide
+        settings.set.reset_mock()
         view.viewport_extent.return_value = (948, 650)
+        renderer.draw()
+        settings.set.assert_not_called()
+        renderer.output_html["a"] = ("signature", "output")
+        renderer.draw()
+        settings.set.assert_called_once_with("rulers", replace(self.g, width=943).ruler)
+        renderer.output_html.clear()
+        view.viewport_extent.return_value = (947, 650)
         doc.session.revisions["a"] += 1
         cell["source"] = "y"
         renderer.draw()
