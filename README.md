@@ -141,7 +141,7 @@ Cells share variables until you restart, switch or shut down the kernel. Closing
 
 Use **Preferences: SublBook Settings** to adjust the layout. The defaults leave 24 px above the first cell (`notebook_top_padding`), 24 px on each side (`cell_margin`) and 16 px inside cells (`cell_padding`). Set `active_cell_indicator` to `"none"` to hide the stripe. Use `cell_border` and `markdown_preview` to toggle borders and rendered Markdown independently.
 
-While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background. After 90 ms without a size change, SublBook redraws at the new width. A pause during a drag can trigger this too. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
+While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background. After 50 ms without a size change, SublBook redraws at the new width. A pause during a drag can trigger this too. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
 
 **SublBook: Rebuild View** recreates decorations while keeping the kernel running. Closing the notebook or reloading the plugin ends the session.
 

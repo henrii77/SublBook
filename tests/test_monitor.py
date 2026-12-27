@@ -119,10 +119,13 @@ class Monitor(unittest.TestCase):
             doc.view.viewport_extent.return_value = size
             self.tick(PROBE_MS)
             self.assertIs(doc.motion.held, held)
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.050)
+        # The last probe before the deadline must still leave the frame alone.
+        self.now += (49 - PROBE_MS) / 1000
+        self.tick(PROBE_MS)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
         self.assertEqual(doc.motion.size, (880, 660))
-        self.now = doc.motion.until
         self.tick(PROBE_MS)
         self.assertIsNone(doc.motion.held)
         self.assertEqual(settings, initial)
