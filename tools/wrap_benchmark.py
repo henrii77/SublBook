@@ -235,8 +235,12 @@ def deferred(window, doc):
     view, renderer = doc.view, doc.renderer
     draw = doc.draw
     frames = []
+    releases = 0
 
     def observed():
+        nonlocal releases
+        if doc.motion.held is not None:
+            releases += 1
         draw()
         frames.append(clock())
 
@@ -257,17 +261,19 @@ def deferred(window, doc):
             bench["check_view"](window, doc)
             # Narrow then widen, ending at a different size from the start.
             fraction = 0.88 - (i + 1) * 0.01 if i < 30 else 0.58 + (i - 29) * 0.012
+            # A short hold can end before the next 16 ms sample. Count
+            # draws from the final size request as post-drag work.
+            during = len(frames)
             start = clock()
             window.set_layout(bench["split"](fraction))
             view.viewport_extent()
             yield max(1, 16 - round((clock() - start) * 1000))
             held += doc.motion.held is not None
-        during = len(frames)
         yield 350
         yield from bench["wait_for_layout"](doc)
         bench["check_view"](window, doc)
         if (
-            not held
+            not releases
             or len(frames) == during
             or doc.motion.held is not None
             or renderer.layout != renderer.measure()
@@ -281,6 +287,7 @@ def deferred(window, doc):
             raise RuntimeError("Deferred resize failed to restore the notebook")
         return {
             "held_samples": held,
+            "holds_released": releases,
             "draws_during": during,
             "draws_after": len(frames) - during,
             "first_redraw_ms": round((frames[during] - start) * 1000, 2),
