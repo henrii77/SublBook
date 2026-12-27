@@ -24,6 +24,7 @@ with patch.dict(
         RESIZE_MS,
         Motion,
     )
+    from monitor_test_package.rendering.hold import WrapWidth
     from monitor_test_package.rendering.layout import Layout
 
 
@@ -101,6 +102,8 @@ class Monitor(unittest.TestCase):
             rulers=doc.renderer.layout.ruler,
         )
         doc.view.settings.return_value = settings
+        doc.renderer.wrap_width = WrapWidth(doc.view)
+        doc.renderer.wrap_width.update(doc.renderer.layout, True)
         doc.draw.side_effect = lambda: document.Notebook.draw(doc)
         self.tick(PROBE_MS)
         return settings
@@ -185,15 +188,16 @@ class Monitor(unittest.TestCase):
         held = doc.motion.held
         self.assertEqual(settings["wrap_width_style"], "constant")
         self.assertAlmostEqual(settings["wrap_width"], (918 - 10.2 - 1) / 10.2)
-        self.assertNotEqual(settings["rulers"], initial["rulers"])
+        self.assertEqual(settings, initial)
         doc.renderer.pending = True
         doc.renderer.scrolled.return_value = True
         for size in ((620, 480), (940, 700), (880, 660)):
             doc.view.viewport_extent.return_value = size
             self.tick(PROBE_MS)
             self.assertIs(doc.motion.held, held)
-        self.assertAlmostEqual(doc.motion.until - self.now, 0.016)
-        self.tick(PROBE_MS)
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.032)
+        for _ in range(3):
+            self.tick(PROBE_MS)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
         self.assertEqual(doc.motion.size, (880, 660))
@@ -203,6 +207,42 @@ class Monitor(unittest.TestCase):
         doc.renderer.scrolled.return_value = False
         self.tick(PROBE_MS)
         doc.draw.assert_called_once()
+
+    def test_wrap_width_is_committed_before_any_resize_callback(self):
+        settings = self.deferred_view()
+        renderer = self.doc.renderer
+        lock = renderer.wrap_width
+        self.assertEqual(settings["wrap_width"], renderer.layout.held_columns)
+        self.assertEqual(settings["wrap_width_style"], "constant")
+        self.doc.view.viewport_extent.return_value = (600, 680)
+        self.tick(PROBE_MS)
+        self.assertEqual(settings["wrap_width"], renderer.layout.held_columns)
+        narrower = Layout.measure(595, 24, 10.2, 0, {})
+        renderer.draw.side_effect = lambda: lock.update(narrower, True)
+        self.tick(PROBE_MS)
+        self.tick(7)
+        self.assertEqual(settings["wrap_width"], narrower.held_columns)
+        lock.update(narrower, False)
+        self.assertEqual(settings["wrap_width"], 0)
+        self.assertEqual(settings["wrap_width_style"], "min")
+
+    def test_custom_wrap_setting_survives_repaint_and_cleanup(self):
+        settings = self.deferred_view()
+        settings["wrap_width"] = 76
+        renderer = self.doc.renderer
+        renderer.wrap_width.update(renderer.layout, True)
+        renderer.wrap_width.restore()
+        self.assertEqual(settings["wrap_width"], 76)
+        self.assertEqual(settings["wrap_width_style"], "min")
+
+    def test_word_wrap_off_restores_the_original_view_settings(self):
+        settings = self.deferred_view()
+        settings["word_wrap"] = False
+        renderer = self.doc.renderer
+        renderer.wrap_width.update(renderer.layout, True)
+        self.assertEqual(settings["wrap_width"], 0)
+        self.assertEqual(settings["wrap_width_style"], "min")
+        self.assertFalse(settings["word_wrap"])
 
     def test_hold_uses_current_line_anchors_and_preserves_blank_caret(self):
         self.deferred_view()

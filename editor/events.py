@@ -255,6 +255,7 @@ class SublBookEvents(sublime_plugin.EventListener):
         doc = BOOKS.get(v.id())
         if doc:
             doc.motion.release()
+            doc.renderer.wrap_width.restore()
             doc.backup()
 
     def on_close(self, v):

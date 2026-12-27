@@ -154,6 +154,12 @@ class Layout:
         # native breaks and elastic panels at the last painted width.
         return max(1, (self.total + INLINE - self.em - 1) / self.em)
 
+    @property
+    def panel_overlap(self):
+        # A constant wrap width permits horizontal scrolling. Leave room for
+        # Sublime's trailing inset and caret within the existing canvas margin.
+        return min(max(CANVAS_OVERLAP, self.margin), INLINE + ceil(self.em))
+
     def covered_ruler(self, previous):
         """Keep the ruler underneath the overlapping panel and annotation."""
         if not previous or self.guide is None:

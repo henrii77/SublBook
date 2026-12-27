@@ -47,13 +47,13 @@ class Motion:
             self.until = 0
             return True
 
-        # Keep isolated changes fast. For a burst (e.g. maximize), wait
-        # through two observed intervals, even if the first hold expired.
+        # A late probe followed by a short one can underestimate the frame
+        # interval. During an animation allow at least two frame intervals.
         pause = DEFER_SETTLE
         if self.last_change is not None:
             gap = now - self.last_change
             if gap <= MAX_DEFER_SETTLE:
-                pause = min(MAX_DEFER_SETTLE, max(DEFER_SETTLE, 2 * gap))
+                pause = min(MAX_DEFER_SETTLE, 2 * max(FRAME_MS / 1000, gap))
         self.last_change = now
         self.until = now + pause
         return False

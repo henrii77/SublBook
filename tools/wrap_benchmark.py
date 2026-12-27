@@ -3,6 +3,7 @@
 Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
 Use mode="sweep" for 60 event-loop changes per workload without tracing.
 Use mode="deferred" to check a continuous drag and the final reflow.
+Use mode="snap" to catch native wrapping before the first resize callback.
 Use mode="onset" for isolated resizes after activity and after idle.
 Use mode="columns" to compare code positions on successive nearby widths.
 Isolation removes decorations only on disposable fixtures. Trace mode drives real
@@ -38,6 +39,13 @@ COLUMN_CASES = {
 
 
 def fixture(module, scenario):
+    if scenario == "edge":
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "examples"
+            / "SublBook Edge Cases.ipynb"
+        )
+        return json.loads(path.read_text())
     if scenario in ("wrap", "bike", "code", "tall"):
         return bench["fixture"](module, scenario)
     book = bench["fixture"](module, "wrap")
@@ -161,6 +169,8 @@ def cases(window, module, mode, scenarios, report):
                 bench["check_view"](window, doc)
                 if mode == "onset":
                     result = yield from onset(window, doc)
+                elif mode == "snap":
+                    result = yield from snap(window, doc)
                 elif mode == "deferred":
                     result = yield from deferred(window, doc)
                 elif mode == "isolate":
@@ -198,6 +208,7 @@ def run(
         "columns",
         "onset",
         "deferred",
+        "snap",
     ):
         raise ValueError(mode)
     module = sys.modules[version + ".editor.document"]
@@ -214,6 +225,7 @@ def run(
             "check": SCENARIOS[:-1],
             "sweep": (*SCENARIOS, "code", "tall"),
             "deferred": (*SCENARIOS, "code", "tall"),
+            "snap": ("edge", "python", "unicode", "bike"),
         }[mode],
         report,
     )
@@ -228,6 +240,42 @@ def run(
         sublime.set_timeout(advance, delay)
 
     advance()
+
+
+def snap(window, doc):
+    """Inspect the native layout synchronously, before yielding to the monitor."""
+    view, renderer = doc.view, doc.renderer
+    samples = 0
+    for fraction in (0.44, 0.88):
+        bench["check_view"](window, doc)
+        visible = view.visible_region()
+        points = [
+            pt
+            for layer in renderer.cells.values()
+            for line in layer.lines
+            if visible.intersects(line)
+            for pt in range(line.begin(), line.end() + 1)
+        ]
+        before = [view.text_to_layout(pt) for pt in points]
+        previous = renderer.layout
+        window.set_layout(bench["split"](fraction))
+        view.viewport_extent()
+        if not points or before != [view.text_to_layout(pt) for pt in points]:
+            raise RuntimeError("Text shifted before the resize callback")
+        samples += len(points)
+        yield 250
+        yield from bench["wait_for_layout"](doc)
+        if (
+            renderer.layout == previous
+            or renderer.layout != renderer.measure()
+            or view.settings().get("wrap_width") != renderer.layout.held_columns
+            or any(
+                layer.geometry[0] != renderer.layout
+                for layer in renderer.cells.values()
+            )
+        ):
+            raise RuntimeError("Final wrap width or cell geometry is stale")
+    return {"stable_positions": samples}
 
 
 def deferred(window, doc):
@@ -247,7 +295,7 @@ def deferred(window, doc):
     def native_state():
         settings = view.settings()
         return (
-            settings.get("wrap_width"),
+            settings.get("wrap_width") == renderer.layout.held_columns,
             settings.get("wrap_width_style"),
             view.change_count(),
             list(view.sel()),

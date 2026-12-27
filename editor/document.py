@@ -124,17 +124,16 @@ class Notebook:
     def draw(self):
         self.redraw = False
         if self.view.is_valid() and BOOKS.get(self.view.id()) is self:
-            if self.motion.held is not None:
+            resizing = self.motion.held is not None
+            if resizing:
                 self.motion.release()
-                # Releasing a fixed wrap column can remove Sublime's
-                # horizontal scrollbar. Count the recovered height as part
-                # of this draw, or the monitor starts another resize.
-                self.motion.size = tuple(map(int, self.view.viewport_extent()))
             # Respond quickly to the next drag after opening, scrolling or
             # editing. Return to the normal idle rate after a quiet second.
             self.motion.active_until = monotonic() + 1
             self.status()
             self.renderer.draw()
+            if resizing:
+                sync_height(self)
 
     def rebuild(self):
         self.renderer.clear()
@@ -535,6 +534,15 @@ def open_book(window, path=None, original=None, backup=None):
 _monitor = 0
 
 
+def sync_height(doc):
+    # A horizontal scrollbar can disappear when the last wide panel is
+    # replaced, even in a later batch. Avoid treating that as another drag.
+    width, height = map(int, doc.view.viewport_extent())
+    if doc.motion.size and width == doc.motion.size[0]:
+        doc.motion.size = (width, height)
+        doc.renderer.viewport_height = height
+
+
 def start_monitor():
     # A quick close/reopen may leave a callback from the previous notebook.
     global _monitor
@@ -608,6 +616,8 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
             d.renderer.pending and not d.redraw and not d.invalid and not d.motion.until
         ):
             d.renderer.drain()
+            if d.renderer.wrap_width.columns is not None:
+                sync_height(d)
         if now >= getattr(d, "next_check", 0) and not d.motion.until:
             d.next_check = now + 0.5
             sync_keyboard(d)
@@ -650,7 +660,9 @@ def check_style(d):
         ):
             d.schedule()
 
-    if d.renderer.layout != d.renderer.measure() or d.renderer.viewport_height != int(
-        v.viewport_extent()[1]
+    if (
+        d.renderer.defer_resize != pref("defer_resize", True)
+        or d.renderer.layout != d.renderer.measure()
+        or d.renderer.viewport_height != int(v.viewport_extent()[1])
     ):
         d.schedule()

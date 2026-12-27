@@ -9,8 +9,9 @@ from ..core.notebook import text
 from ..core.runtime import SETTING, pref
 from .decorations import ROW_THRESHOLD, Decorations, rect
 from .frames import BUDGET, PREFETCH, WINDOW_THRESHOLD, visible_range
+from .hold import WrapWidth
 from .images import execution_badge
-from .layout import CANVAS_OVERLAP, GUIDE_LENGTH, INLINE, Layout
+from .layout import CANVAS_OVERLAP, GUIDE_LENGTH, HELD_BLEED, INLINE, Layout
 from .markdown_preview import STYLE, fill_equations, render_markdown
 from .notebook_colors import blend
 from .outputs import CSS, Outputs
@@ -39,6 +40,8 @@ class Renderer:
         self.cells = {}
         self.outputs = Outputs(doc.session, self.index)
         self.layout = None
+        self.wrap_width = WrapWidth(self.view)
+        self.defer_resize = None
         self.last_painted = set()
         self.viewport_height = 0
         self.ruler = None
@@ -76,6 +79,7 @@ class Renderer:
 
     def clear(self):
         self.doc.motion.release()
+        self.wrap_width.restore()
         for key, layer in self.cells.items():
             layer.dispose()
             self.outputs.forget(key)
@@ -176,8 +180,6 @@ class Renderer:
 
     def draw(self):
         d, v = self.doc, self.view
-        extent = v.viewport_extent()
-        self.viewport_height = int(extent[1])
         if d.invalid:
             d.clear_marker()
             self.clear()
@@ -185,6 +187,11 @@ class Renderer:
         d.active_cell = d.current()
         self.sync_folds()
         layout = self.measure()
+        # Sublime can rewrap before our first resize callback. Commit the
+        # native column with the cell geometry, including between drags.
+        self.defer_resize = pref("defer_resize", True)
+        self.wrap_width.update(layout, self.defer_resize)
+        self.viewport_height = int(v.viewport_extent()[1])
         self.buffer_change = v.change_count()
         if self.resize_anchor and self.layout and layout.width != self.layout.width:
             # Sublime may already have rewrapped text above the viewport
@@ -218,6 +225,7 @@ class Renderer:
             v.is_read_only(),
             v.settings().get("tab_size"),
             v.settings().get("font_face"),
+            self.wrap_width.columns is not None,
         )
         parts = d.model.parts
         windowed = len(parts) > WINDOW_THRESHOLD
@@ -247,7 +255,9 @@ class Renderer:
         # source row fits, its existing annotation covers small width changes.
         # Wrapped rows have no trailing annotation. Outputs can introduce a
         # half-pixel gap between panels, so both need the exact margin.
-        if (
+        if self.wrap_width.columns is not None:
+            ruler = layout.canvas_ruler(HELD_BLEED)
+        elif (
             d.motion.until
             and not changed
             and not removed
@@ -601,11 +611,13 @@ class Renderer:
         top = g.top if head == 0 else 0
         width = g.preview_width if plan.preview else g.total
         canvas_style = f"background-color:{d.canvas}"
-        elastic = not plan.preview and g.guide is not None
+        pinned = self.wrap_width.columns is not None and not plan.preview
+        elastic = not pinned and not plan.preview and g.guide is not None
         if elastic:
             guide = width_guide(g.guide)
         else:
-            canvas_style += f";margin-right:-{CANVAS_OVERLAP}px;width:{width}px"
+            overlap = g.panel_overlap if pinned else CANVAS_OVERLAP
+            canvas_style += f";margin-right:-{overlap}px;width:{width}px"
             guide = ""
         canvas_width = '<div style="height:1px"></div>' + guide
 

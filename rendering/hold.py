@@ -5,35 +5,66 @@ from math import ceil
 
 import sublime
 
-from .layout import HELD_BLEED, INLINE
+from .layout import INLINE
 
 EDGES = "subl_book.resize_edges"
+
+
+class WrapWidth:
+    """Keep automatic wrapping aligned with the last painted cell frame."""
+
+    def __init__(self, view):
+        self.view = view
+        self.columns = None
+        self.saved = None
+
+    def update(self, layout, enabled):
+        settings = self.view.settings()
+        width = settings.get("wrap_width")
+        if (
+            not enabled
+            or not settings.get("word_wrap")
+            or (self.saved is not None and width != self.columns)
+        ):
+            self.restore()
+            return
+        if self.saved is None:
+            if width:  # Respect an explicit user wrap column.
+                return
+            self.saved = (width, settings.get("wrap_width_style"))
+        if settings.get("wrap_width_style") != "constant":
+            settings.set("wrap_width_style", "constant")
+        columns = layout.held_columns
+        if self.columns != columns:
+            self.columns = columns
+            settings.set("wrap_width", self.columns)
+
+    def restore(self):
+        if self.saved is None:
+            return
+        settings = self.view.settings()
+        for name, current, original in (
+            ("wrap_width", self.columns, self.saved[0]),
+            ("wrap_width_style", "constant", self.saved[1]),
+        ):
+            if settings.get(name) == current and original != current:
+                if original is None:
+                    settings.erase(name)
+                else:
+                    settings.set(name, original)
+        self.columns = self.saved = None
 
 
 class HeldFrame:
     def __init__(self, renderer):
         self.view = renderer.view
         self.layout = renderer.layout
-        self.saved = {}
         self.annotations = []
         try:
-            settings = self.view.settings()
-            if settings.get("word_wrap") and not settings.get("wrap_width"):
-                self.override("wrap_width_style", "constant")
-                self.override("wrap_width", self.layout.held_columns)
-            if renderer.doc.scheme_files and self.layout.margin:
-                self.override("rulers", self.layout.canvas_ruler(HELD_BLEED))
             self.pin_edges(renderer)
         except Exception:
             self.restore()
             raise
-
-    def override(self, name, value):
-        settings = self.view.settings()
-        old = settings.get(name)
-        if old != value:
-            self.saved[name] = old
-            settings.set(name, value)
 
     def pin_edges(self, renderer):
         # Annotations follow the viewport even with a fixed wrap column.
@@ -86,9 +117,3 @@ class HeldFrame:
             view.erase_phantoms(EDGES)
             for layer, lines, style in self.annotations:
                 layer.annotate(self.layout, lines, *style)
-        settings = view.settings()
-        for name, value in self.saved.items():
-            if value is None:
-                settings.erase(name)
-            else:
-                settings.set(name, value)
