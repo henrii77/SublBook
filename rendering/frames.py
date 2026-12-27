@@ -12,7 +12,7 @@ PROBE_MS = 8
 ACTIVE_MS = 32
 IDLE_MS = 64
 SETTLE = 0.14
-DEFER_SETTLE = 0.02
+DEFER_SETTLE = 0.005
 BUDGET = 0.006
 
 
@@ -31,7 +31,11 @@ class Motion:
 
     def interval(self, now):
         if self.until:
-            return PROBE_MS if self.held is not None else RESIZE_MS
+            if self.held is not None:
+                # A deferred draw can be due before the next regular probe.
+                remaining = round((self.until - now) * 1000)
+                return max(1, min(PROBE_MS, remaining))
+            return RESIZE_MS
         return ACTIVE_MS if now < self.active_until else IDLE_MS
 
     def sample(self, size, now):

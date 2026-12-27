@@ -17,7 +17,6 @@ with patch.dict(
     from monitor_test_package.editor import document
     from monitor_test_package.rendering.frames import (
         ACTIVE_MS,
-        DEFER_SETTLE,
         FRAME_MS,
         IDLE_MS,
         PROBE_MS,
@@ -115,18 +114,15 @@ class Monitor(unittest.TestCase):
         doc.renderer.pending = True
         doc.renderer.scrolled.return_value = True
         for size in ((620, 480), (940, 700), (880, 660)):
-            self.now += DEFER_SETTLE * 0.7 - PROBE_MS / 1000
             doc.view.viewport_extent.return_value = size
-            self.tick(PROBE_MS)
+            self.tick(5)
             self.assertIs(doc.motion.held, held)
-        self.assertAlmostEqual(doc.motion.until - self.now, 0.020)
-        # The last probe before the deadline must still leave the frame alone.
-        self.now += (19 - PROBE_MS) / 1000
-        self.tick(PROBE_MS)
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.005)
+        self.assertEqual(doc.motion.interval(self.now + 0.004), 1)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
         self.assertEqual(doc.motion.size, (880, 660))
-        self.tick(PROBE_MS)
+        self.tick(5)
         self.assertIsNone(doc.motion.held)
         self.assertEqual(settings, initial)
         doc.renderer.scrolled.return_value = False
@@ -158,8 +154,7 @@ class Monitor(unittest.TestCase):
         view.erase_regions.assert_called_once_with("cell")
         view.text_to_layout.assert_called_once_with(8)
         view.add_phantom.assert_called_once()
-        self.now = doc.motion.until
-        self.tick(PROBE_MS)
+        self.tick(5)
         view.erase_phantoms.assert_called_once_with(view.add_phantom.call_args.args[0])
         layer.annotate.assert_called_once_with(
             doc.renderer.layout, shifted, "stroke", "color", "background"
@@ -170,10 +165,9 @@ class Monitor(unittest.TestCase):
         extent = self.doc.view.viewport_extent
         extent.return_value = (710, 665)
         self.tick(PROBE_MS)
-        self.now = self.doc.motion.until
         # The fixed column temporarily costs 15 pixels of viewport height.
         extent.side_effect = [(710, 665), (710, 680)]
-        self.tick(PROBE_MS)
+        self.tick(5)
         extent.side_effect = None
         extent.return_value = (710, 680)
         self.tick(PROBE_MS)
@@ -189,8 +183,7 @@ class Monitor(unittest.TestCase):
         self.doc.draw()
         self.assertEqual(settings, initial)
         self.assertFalse(self.doc.motion.until)
-        self.now += DEFER_SETTLE
-        self.tick(PROBE_MS)
+        self.tick(5)
         self.doc.renderer.draw.assert_called_once()
 
     def test_hidden_tab_releases_the_hold_and_redraws_when_visible(self):
@@ -202,7 +195,7 @@ class Monitor(unittest.TestCase):
         self.tick(PROBE_MS)
         self.assertEqual(settings["wrap_width"], 72)
         view.window().active_view_in_group.return_value = None
-        self.tick(PROBE_MS)
+        self.tick(5)
         self.assertEqual(settings, initial)
         self.doc.draw.assert_not_called()
         view.window().active_view_in_group.return_value = view
