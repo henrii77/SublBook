@@ -181,6 +181,7 @@ A single edit inside a cell updates its source and shifts positions in blocks of
 
 ### Measuring performance
 
+- [tools/wrap_benchmark.py](tools/wrap_benchmark.py) measures wrapped code and text during resizing. The [wrapped-line experiment](docs/wrapped-resize.md) covers the cache, visual checks and results against main.
 - [tools/resize_benchmark.py](tools/resize_benchmark.py) changes an actual Sublime split width on the event loop. See the [native-first experiment](docs/native-first.md) and the [original resize report](docs/performance.md) for comparison data and limitations.
 - [tools/native_validation.py](tools/native_validation.py) checks cell positions, wrapped text, scrolling, native editing and spacer counts. It can also time edits next to wrapped lines.
 - [tools/benchmark.py](tools/benchmark.py) times nine simulated width changes in a 200-cell scratch notebook and checks the final geometry of mounted cells.

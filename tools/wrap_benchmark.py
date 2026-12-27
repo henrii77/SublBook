@@ -1,0 +1,402 @@
+"""Wrapped-line diagnostics for the comparison package in an empty Sublime window.
+
+Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
+Use mode="sweep" for 60 event-loop changes per workload without tracing.
+Isolation removes decorations only on disposable fixtures. Trace mode drives real
+split changes on the editor thread. Neither mode measures display presentation.
+"""
+
+import json
+import runpy
+import sys
+from pathlib import Path
+from time import perf_counter as clock
+
+import sublime
+
+bench = runpy.run_path(str(Path(__file__).with_name("resize_benchmark.py")))
+SCENARIOS = ("python", "wrap", "url", "mixed", "prose", "unicode", "bike")
+
+
+def fixture(module, scenario):
+    if scenario in ("wrap", "bike", "code", "tall"):
+        return bench["fixture"](module, scenario)
+    book = bench["fixture"](module, "wrap")
+    source = {
+        "python": "    values = ["
+        + ", ".join(f"instance.field{i}" for i in range(68))
+        + "]",
+        "prose": "  ".join(
+            ["The quick brown fox jumped over the lazy dog when the stars came out"]
+            * 14
+        ),
+        "mixed": "x = 1\n" + "one " * 66 + "\ny = 2\n" + "aa" * 114,
+        "url": "https://example.org/" + "az12a-test/dir/a?b=1&x=235/" * 36,
+        "unicode": "漢字 e\u0301 🌏\tمرحبا café words 🔬 " * 22,
+    }[scenario]
+    for cell in book["cells"]:
+        cell["source"] = source
+        if scenario == "unicode":
+            cell["cell_type"] = "markdown"
+            del cell["outputs"], cell["execution_count"]
+    return book
+
+
+def isolate(window, doc, group):
+    """Measure first viewport read before the plugin has a chance to draw."""
+    v = doc.view
+    counts = {"panels": 0, "spacers": 0, "borders": 0, "indents": 0, "annotations": 0}
+    for layer in doc.renderer.cells.values():
+        for attr in ("panels", "spacers"):
+            objects = getattr(layer, attr)
+            if group not in ("all", attr):
+                objects.update([])
+            counts[attr] += len(objects.phantoms)
+        for name, key in (("borders", layer.wrap), ("indents", layer.continuations)):
+            if group in ("all", name):
+                counts[name] += sum(map(len, layer.breaks.values()))
+            else:
+                v.erase_phantoms(key)
+        if group in ("all", "annotations"):
+            counts["annotations"] += len(layer.lines)
+        else:
+            v.erase_regions(layer.name)
+    v.viewport_extent()
+    costs, widths = [], []
+    for i in range(1, 25):
+        start = clock()
+        window.set_layout(bench["split"](0.88 - 0.004 * (12 - abs(i - 12))))
+        width = v.viewport_extent()[0]
+        costs.append(1000 * (clock() - start))
+        widths.append(width)
+    return {
+        "group": group,
+        "counts": counts,
+        "native_ms": bench["summary"](costs),
+        "width": [min(widths), max(widths)],
+    }
+
+
+def cases(window, module, mode, scenarios, report):
+    original = window.layout()
+    if window.num_groups() != 1 or any(
+        v.size() or v.file_name() for v in window.views()
+    ):
+        raise RuntimeError("Use a new empty window")
+    for scenario in scenarios:
+        groups = (
+            "all",
+            "none",
+            "panels",
+            "spacers",
+            "annotations",
+            "borders",
+            "indents",
+        )
+        for group in groups if mode == "isolate" else ("all",):
+            if window.num_groups() != 1 or any(
+                v.size() or v.file_name() for v in window.views()
+            ):
+                raise RuntimeError("The test window is no longer empty")
+            v = window.new_file()
+            book = fixture(module, scenario)
+            if mode == "check":
+                book["cells"] = book["cells"][:1]
+            doc = module.Notebook(v, book, None, None)
+            try:
+                if mode == "check":
+                    doc.init()
+                    v.run_command(module.COMMAND + "_mode", {"nav": False})
+                    result = yield from check_geometry(window, doc)
+                    report({"scenario": scenario, **result})
+                    continue
+                if mode == "sweep":
+                    result = yield from bench["sweep"](window, doc, scenario, 60)
+                    report(result)
+                    yield 1
+                    continue
+                window.set_layout(bench["split"](0.88))
+                window.focus_view(v)
+                doc.init()
+                if scenario == "bike":
+                    for key, cell in doc.model.cells.items():
+                        if cell["cell_type"] == "markdown":
+                            doc.preview_markdown(key)
+                yield 450
+                yield from bench["wait_for_layout"](doc)
+                bench["check_view"](window, doc)
+                if mode == "isolate":
+                    result = isolate(window, doc, group)
+                else:
+                    result = yield from trace(window, doc)
+                report(dict(scenario=scenario, **result))
+            finally:
+                if v.is_valid() and not doc.revision:
+                    doc.saved = doc.revision
+                    v.close()
+                if (
+                    window.is_valid()
+                    and window.num_groups() == 2
+                    and not window.views_in_group(1)
+                ):
+                    window.set_layout(original)
+            yield 50
+
+
+def run(
+    version="ZSublBookV2",
+    *,
+    mode="trace",
+    scenarios=None,
+    window=None,
+    report=print,
+    done=None,
+):
+    if mode not in ("isolate", "trace", "sweep", "check"):
+        raise ValueError(mode)
+    module = sys.modules[version + ".editor.document"]
+    steps = cases(
+        window or sublime.active_window(),
+        module,
+        mode,
+        scenarios
+        or {
+            "isolate": ("wrap",),
+            "trace": SCENARIOS,
+            "check": SCENARIOS[:-1],
+            "sweep": (*SCENARIOS, "code", "tall"),
+        }[mode],
+        report,
+    )
+
+    def advance():
+        try:
+            delay = next(steps)
+        except StopIteration:
+            if done:
+                done()
+            return
+        sublime.set_timeout(advance, delay)
+
+    advance()
+
+
+def trace(window, doc):
+    """Record first visits, returns and new widths on an irregular reversal."""
+    v = doc.view
+    draw = doc.draw
+    changes, frames = [], []
+    seen = {int(v.viewport_extent()[0])}
+    widths = [
+        *range(1, 21),
+        *range(19, -1, -1),
+        *range(6, 121, 6),
+        111,
+        103,
+        90,
+        87,
+        78,
+        63,
+        53,
+        43,
+        31,
+        27,
+        16,
+        9,
+        3,
+        0,
+    ]
+    scale = 0.88 / (v.viewport_extent()[0] + 5)
+    cache = getattr(doc.renderer, "wraps", None)
+    add = v.add_phantom
+    counts = {"borders": 0, "indents": 0, "exact": 0, "predicted": 0, "rejected": 0}
+    if cache:
+        propose, verify = cache.propose, cache.verify
+
+        def tracked(layer, layout, revision):
+            hit = (layer.name, layout) in cache.entries
+            rows = propose(layer, layout, revision)
+            if rows:
+                counts["exact" if hit else "predicted"] += 1
+            return rows
+
+        def checked(*args):
+            ok = verify(*args)
+            counts["rejected"] += not ok
+            return ok
+
+        cache.propose, cache.verify = tracked, checked
+
+    def added(key, *args, **kwargs):
+        if key.endswith(".wrap"):
+            counts["borders"] += 1
+        elif key.endswith(".wrap.left"):
+            counts["indents"] += 1
+        return add(key, *args, **kwargs)
+
+    def observed():
+        start = clock()
+        draw()
+        end = clock()
+        width = int(v.viewport_extent()[0])
+        frames.append((start, end, clock(), width))
+
+    doc.draw = observed
+    v.add_phantom = added
+    try:
+        for delta in widths:
+            bench["check_view"](window, doc)
+            start = clock()
+            window.set_layout(bench["split"](0.88 - delta * scale))
+            width = int(v.viewport_extent()[0])
+            ready = clock()
+            changes.append((start, ready, width, width in seen))
+            seen.add(width)
+            yield max(1, 16 - round((ready - start) * 1000))
+        yield from bench["wait_for_layout"](doc)
+        settled = clock()
+    finally:
+        doc.draw = draw
+        del v.add_phantom
+        if cache:
+            del cache.propose, cache.verify
+
+    samples = []
+    missed = duplicate = 0
+    for i, (request, ready, width, repeat) in enumerate(changes):
+        if i and changes[i - 1][2] == width:
+            duplicate += 1
+            continue
+        stop = changes[i + 1][0] if i + 1 < len(changes) else settled
+        frame = next(
+            (f for f in frames if request <= f[0] < stop and f[3] == width), None
+        )
+        if frame is None:
+            missed += 1
+            continue
+        draw_start, draw_end, flush = frame[:3]
+        samples.append(
+            {
+                "width": width,
+                "repeat": repeat,
+                "native_ms": (ready - request) * 1000,
+                "callback_ms": (draw_start - ready) * 1000,
+                "draw_ms": (draw_end - draw_start) * 1000,
+                "flush_ms": (flush - draw_end) * 1000,
+                "total_ms": (flush - request) * 1000,
+            }
+        )
+    return {
+        "samples": samples,
+        "missed": missed,
+        "duplicate": duplicate,
+        "counts": counts,
+        "settle_ms": 1000 * (settled - changes[-1][0]),
+    }
+
+
+def check_geometry(window, doc):
+    """Compare a width reversal against a cold rebuild, including hit tests."""
+    native = runpy.run_path(str(Path(__file__).with_name("native_validation.py")))
+    view = doc.view
+
+    def sample():
+        hits = []
+        for layer in doc.renderer.cells.values():
+            for i, breaks in layer.breaks.items():
+                for offset, _ in breaks:
+                    point = layer.lines[i].a + offset
+                    for p in (point - 1, point, point + 1):
+                        x, y = view.text_to_layout(p)
+                        hits.append((p, view.layout_to_text((x + 1, y + 3))))
+        # A redraw can change the dictionary of anchors in place.
+        return json.dumps(
+            [
+                native["snapshot"](doc),
+                sorted(hits),
+                [s.to_tuple() for s in view.sel()],
+                view.substr(sublime.Region(0, view.size())),
+            ],
+            sort_keys=True,
+        )
+
+    steps = (1, 3, 6, 9, 13, 22, 45, 49, 68, 108, 68, 45, 22, 13, 9, 6, 3, 1)
+    samples = []
+    differences = []
+    for font in (12, 17, 24):
+        view.settings().set("font_size", font)
+        window.set_layout(bench["split"](0.88))
+        yield 380
+        yield from bench["wait_for_layout"](doc)
+        fresh = {}
+        for rebuild, widths in ((False, steps), (True, sorted(set(steps)))):
+            for i, delta in enumerate(widths):
+                bench["check_view"](window, doc)
+                doc.motion.until = clock() + 5
+                window.set_layout(bench["split"](0.88 - delta / 1032))
+                view.viewport_extent()
+                if rebuild:
+                    doc.rebuild()
+                    fresh[delta] = sample()
+                else:
+                    doc.draw()
+                    samples.append(sample())
+                if rebuild or i % 4 == 0:
+                    yield 1
+        for i, (delta, state) in enumerate(zip(steps, samples[-len(steps) :])):
+            if state != fresh[delta]:
+                differences.append((font, i))
+    return {"samples": samples, "cold_differences": differences}
+
+
+def watch(doc):
+    """Observe a live window drag. Call the returned function to detach.
+
+    The first sample starts at the monitor's viewport query. OS events and
+    compositor presentation aren't exposed by Sublime's Python API.
+    """
+    view = doc.view
+    draw, extent = doc.draw, view.viewport_extent
+    previous = extent()
+    pending = None
+    frames = []
+
+    def read():
+        nonlocal previous, pending
+        start = clock()
+        size = extent()
+        if size != previous:
+            pending = (start, clock(), size)
+            previous = size
+        return size
+
+    def observed():
+        nonlocal pending
+        change, pending = pending, None
+        start = clock()
+        draw()
+        returned = clock()
+        if change:
+            before, ready, size = change
+            actual = extent()
+            frames.append(
+                {
+                    "time": before,
+                    "requested": size,
+                    "actual": actual,
+                    "native_ms": 1000 * (ready - before),
+                    "callback_ms": 1000 * (start - ready),
+                    "draw_ms": 1000 * (returned - start),
+                    "flush_ms": 1000 * (clock() - returned),
+                }
+            )
+
+    def stop():
+        if doc.draw is observed:
+            doc.draw = draw
+        if view.viewport_extent is read:
+            del view.viewport_extent
+        return frames
+
+    doc.draw, view.viewport_extent = observed, read
+    return stop

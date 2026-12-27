@@ -15,6 +15,7 @@ from .markdown_preview import STYLE, fill_equations, render_markdown
 from .notebook_colors import blend
 from .outputs import CSS, Outputs
 from .plan import CellPlan, PlanIndex
+from .wraps import WrapCache
 
 R = sublime.Region
 
@@ -33,6 +34,8 @@ class Renderer:
         self.doc = doc
         self.view = doc.view
         self.index = PlanIndex()
+        self.wraps = WrapCache()
+        self.wrap_revision = None
         self.cells = {}
         self.outputs = Outputs(doc.session, self.index)
         self.layout = None
@@ -76,6 +79,7 @@ class Renderer:
             layer.dispose()
             self.outputs.forget(key)
         self.cells.clear()
+        self.wraps.clear()
         self.row_windows.clear()
         self.pending.clear()
         self.deferred.clear()
@@ -244,6 +248,15 @@ class Renderer:
                 and layer.line_state[:2] != (start, end)
             ):
                 changed.add(key)
+        # A cache entry belongs to one native view and a single generation
+        # of its anchors, folds, styling, content and active-cell decoration.
+        if self.wraps.entries and (
+            changed
+            or removed
+            or self.wrap_revision != self.buffer_change
+            or not self.wraps.matches(v)
+        ):
+            self.wraps.clear()
         # Width alone leaves the content plan intact. Update the viewport
         # first and bring other mounted frames up to date once motion ends.
         if not d.motion.until:
@@ -292,6 +305,26 @@ class Renderer:
             or layer.geometry[0].width != self.layout.width
         )
 
+    def resize_wraps(self, parts, visible, painted):
+        """Stage eligible width-only changes together, then flush and check."""
+        work = []
+        for i in visible:
+            key = parts[i][0]
+            layer = self.cells.get(key)
+            if layer and key in self.index.previous and self.needs_width(key):
+                rows = self.wraps.propose(layer, self.layout, self.buffer_change)
+                if rows:
+                    work.append((key, layer, rows))
+        for _, layer, rows in work:
+            layer.stage_wraps(rows)
+        for key, layer, rows in work:
+            # A rejection leaves the old width in place. The ordinary paint
+            # below will measure the source again before this callback exits.
+            if self.wraps.verify(layer, self.layout, rows):
+                painted.add(key)
+                if key in self.output_html:
+                    self.deferred.add(key)
+
     def drain(self):
         """Keep old layers mounted until their replacements can be drawn."""
         v, d = self.view, self.doc
@@ -316,6 +349,8 @@ class Renderer:
             painted.add(key)
 
         deadline = monotonic() + BUDGET
+        if d.motion.until and not self.pending and self.wraps.entries:
+            self.resize_wraps(parts, visible, painted)
         for i in visible:
             part = parts[i]
             key = part[0]
@@ -630,3 +665,6 @@ class Renderer:
             moving,
             self.background,
         )
+        if moving and layer.breaks:
+            self.wrap_revision = self.buffer_change
+            self.wraps.remember(layer, g)

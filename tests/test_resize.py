@@ -49,6 +49,185 @@ api = SimpleNamespace(
 )
 with patch.dict(sys.modules, sublime=api, resize_test_package=package):
     from resize_test_package.rendering.renderer import Decorations, Renderer
+    from resize_test_package.rendering.wraps import Row, WrapCache, predict
+
+
+class WrappedResize(unittest.TestCase):
+    def setUp(self):
+        self.make_layer()
+
+    def make_layer(self):
+        self.g = Layout.measure(500, 20, 10, 0, {})
+        self.view = Mock()
+        self.view.add_phantom.side_effect = range(100, 200)
+        self.layer = layer = Decorations(self.view, "cell")
+        self.cache = WrapCache()
+        layer.lines = [Region(0, 90)]
+        layer.mounted = range(1)
+        layer.line_state = (0, 90, "word " * 18, "left", 12)
+        layer.annotation_state = (self.g.metrics, "edge", "#101010", "#202020")
+        layer.geometry = (self.g, "source")
+        layer.guide = self.g.guide
+        layer.breaks = {0: [(40, 30), (80, 30)]}
+        layer.wrap_ids = {0: [1, 2, 3, 4]}
+        self.positions = {
+            0: (45, 0),
+            40: (445, 0),
+            41: (55, 20),
+            80: (445, 20),
+            81: (55, 40),
+            90: (145, 40),
+        }
+        self.view.text_to_layout.side_effect = self.positions.__getitem__
+        self.cache.remember(layer, self.g)
+
+    def test_word_reuse_changes_each_gap_and_keeps_left_ids(self):
+        new = replace(self.g, width=503)
+        rows = self.cache.propose(self.layer, new, 12)
+        self.assertEqual(rows[0].breaks, ((40, 33), (80, 33)))
+        self.layer.stage_wraps(rows)
+        self.assertEqual(self.layer.wrap_ids, {0: [100, 2, 101, 4]})
+        self.assertTrue(self.cache.verify(self.layer, new, rows))
+        self.assertEqual(self.layer.geometry[0], new)
+        self.view.erase_phantom_by_id.assert_not_called()
+        self.view.run_command.assert_not_called()
+
+    def test_word_offsets_are_per_break_and_stop_when_a_word_moves(self):
+        row = Row(45, 145, ((40, 30), (79, 40)), (55, 55), None)
+        text = "word " * 8 + "cat " + "word " * 9
+        move = replace(self.g, width=501)
+        self.assertEqual(predict(row, text, self.g, move).breaks, ((40, 31), (79, 41)))
+        self.assertIsNone(predict(row, text, self.g, replace(self.g, width=550)))
+        self.assertIsNone(predict(row, text, self.g, replace(self.g, width=480)))
+        for suffix in ("\t", "é", "=", "🐈", "w" * 32):
+            self.assertIsNone(predict(row, text + suffix, self.g, move))
+
+    def test_exact_reversal_does_not_reuse_ids_or_assume_glyph_width(self):
+        layer = self.layer
+        self.positions[41] = (65, 20)
+        layer.line_state = (0, 90, "x" * 40 + "界" + "y" * 49, "left", 12)
+        self.cache.remember(layer, self.g)
+        layer.geometry = (replace(self.g, width=502), "source")
+        layer.breaks = {0: [(39, 42), (80, 22)]}
+        layer.wrap_ids = {0: [61, 62, 63, 64]}
+        rows = self.cache.propose(layer, self.g, 12)
+        layer.stage_wraps(rows)
+        self.assertEqual(layer.wrap_ids[0], [100, 101, 102, 64])
+        self.view.erase_phantom_by_id.assert_called_once_with(62)
+        self.assertTrue(self.cache.verify(layer, self.g, rows))
+
+    def test_reject_changed_input_or_frame(self):
+        new = replace(self.g, width=501)
+        self.assertIsNone(self.cache.propose(self.layer, new, 13))
+        self.assertIsNone(self.cache.propose(self.layer, replace(new, em=11), 12))
+        self.assertIsNone(self.cache.propose(self.layer, replace(new, width=950), 12))
+        self.layer.previous_source = ("changed",)
+        self.assertIsNone(self.cache.propose(self.layer, new, 12))
+        self.layer.previous_source = None
+        self.cache.clear()
+        self.assertIsNone(self.cache.propose(self.layer, new, 12))
+
+    def test_do_not_cache_incomplete_clipped_or_native_token_rows(self):
+        self.cache.clear()
+        self.cache.remember(self.layer, replace(self.g, margin=19))
+        self.layer.wrap_ranges[0] = (445, 455)
+        self.cache.remember(self.layer, self.g)
+        self.layer.wrap_ranges.clear()
+        self.layer.wrap_ids[0].pop()
+        self.cache.remember(self.layer, self.g)
+        self.assertFalse(self.cache.entries)
+
+    def test_failed_native_check_discards_proposal_for_immediate_repaint(self):
+        new = replace(self.g, width=502)
+        for pt, bad in (
+            (40, (444, 0)),
+            (81, (54, 40)),
+            (90, (155, 40)),
+            (90, (145, 60)),
+        ):
+            with self.subTest(pt=pt):
+                self.make_layer()
+                rows = self.cache.propose(self.layer, new, 12)
+                self.layer.stage_wraps(rows)
+                self.positions[pt] = bad
+                self.assertFalse(self.cache.verify(self.layer, new, rows))
+                self.assertFalse(self.layer.wrap_ids)
+                self.assertFalse(self.layer.breaks)
+                self.assertEqual(self.layer.geometry[0], self.g)
+                self.assertNotIn((self.layer.name, new), self.cache.entries)
+
+    def test_input_changes_disqualify_previous_measurements(self):
+        settings = {"font_size": 17, "font_options": [], "word_wrap": True}
+        self.view.settings.return_value = settings
+        self.view.folded_regions.return_value = []
+        self.cache.clear()
+        self.cache.remember(self.layer, self.g)
+        self.assertTrue(self.cache.matches(self.view))
+        for key, value in (
+            ("font_options", ["no_liga"]),
+            ("wrap_width", 70),
+            ("font_size", 22),
+            ("word_wrap", False),
+            ("indent_subsequent_lines", True),
+        ):
+            with self.subTest(key=key), patch.dict(settings, {key: value}):
+                self.assertFalse(self.cache.matches(self.view))
+        self.view.folded_regions.return_value = [Region(5, 80)]
+        self.assertFalse(self.cache.matches(self.view))
+
+    def test_live_word_break_has_priority_over_old_measurements(self):
+        layer = self.layer
+        layer.geometry = (replace(self.g, width=499), "source")
+        layer.wrap_ranges = {0: (435, 460)}
+        layer.breaks = {0: [(39, 39)], 1: [(8, 25)]}
+        self.assertIsNone(self.cache.propose(layer, self.g, 12))
+
+    def test_bounded_per_view_lru(self):
+        rows = self.cache.entries[self.layer.name, self.g][0]
+        for i in range(100):
+            self.cache.put(i, rows)
+        self.assertNotIn(0, self.cache.entries)
+        self.assertEqual(len(self.cache.entries), 96)
+        self.cache.put("large", rows * 1000)
+        self.assertLessEqual(self.cache.size, 4096)
+        self.cache.put("large", rows * 1500)
+        self.assertNotIn("large", self.cache.entries)
+        self.cache.clear()
+        self.assertEqual(self.cache.size, 0)
+
+    def test_batch_writes_before_native_validation_and_repairs_failures(self):
+        parts = [("a", 0, 2, 20), ("b", 22, 24, 40)]
+        doc = SimpleNamespace(
+            view=self.view,
+            motion=SimpleNamespace(until=1),
+            session=Mock(),
+            model=SimpleNamespace(parts=parts),
+        )
+        r = Renderer(doc)
+        r.gutter, r.buffer_change, r.viewport_height = False, 12, 600
+        r.layout = replace(self.g, width=501)
+        self.view.visible_region.return_value = Region(0, 40)
+        self.view.viewport_position.return_value = (0, 0)
+        r.index.previous = {k: Mock(preview=False) for k, *_ in parts}
+        r.cells = {k: Mock(name=k, geometry=(self.g,), lines=[]) for k, *_ in parts}
+        events = []
+
+        def checked(layer, *_):
+            events.append("check")
+            if layer == r.cells["b"]:
+                return False
+            layer.geometry = (r.layout,)
+            return True
+
+        r.wraps = Mock()
+        r.wraps.verify.side_effect = checked
+        for layer in r.cells.values():
+            layer.follows_width.return_value = False
+            layer.stage_wraps.side_effect = lambda rows: events.append("stage")
+        r.paint = Mock(side_effect=lambda *args: events.append("repair"))
+        r.drain()
+        self.assertEqual(events, ["stage", "stage", "check", "check", "repair"])
+        self.assertEqual(r.last_painted, {"a", "b"})
 
 
 class Frames(unittest.TestCase):

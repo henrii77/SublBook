@@ -421,6 +421,38 @@ class Decorations:
                 return set()
         return stable
 
+    def stage_wraps(self, rows):
+        """Update the two sides independently without triggering layout reads."""
+        v = self.view
+        stroke = self.annotation_state[1]
+        spacer = self.line_state[3]
+        v.erase_phantoms(self.wrap)
+        # The non-empty left anchor survives a change to the adjacent border.
+        # A source revision change always invalidates the complete batch.
+        keep = {}
+        for i, ids in self.wrap_ids.items():
+            for (offset, _), pid in zip(self.breaks[i], ids[1::2]):
+                keep[i, offset] = pid
+        self.wrap_ranges.clear()
+        self.breaks.clear()
+        self.wrap_ids.clear()
+        for i, row in enumerate(rows):
+            if not row.breaks:
+                continue
+            self.breaks[i] = list(row.breaks)
+            if row.interval is not None:
+                self.wrap_ranges[i] = row.interval
+            ids = self.wrap_ids[i] = []
+            for offset, gap in row.breaks:
+                pt = self.lines[i].a + offset
+                left = keep.pop((i, offset), None)
+                if left is None:
+                    self.place_wrap(pt, gap, spacer, stroke, ids)
+                else:
+                    ids.extend((self.right_edge(pt, gap, stroke), left))
+        for pid in keep.values():
+            v.erase_phantom_by_id(pid)
+
     def check_breaks(self, line, breaks, x, layout):
         point = line.begin()
         position = self.view.text_to_layout
