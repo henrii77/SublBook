@@ -178,6 +178,25 @@ class Renderer:
                 session.revisions[key],
             )
 
+    def commit_wrap_width(self, layout):
+        # Changing the native column lays out every mounted inline phantom.
+        # Drop obsolete wrap pairs before that pass, while keeping the line
+        # starts, panels and any cells already painted at the target width.
+        reflow = False
+        if (
+            self.defer_resize
+            and self.wrap_width.columns is not None
+            and self.layout is not None
+            and self.layout.width != layout.width
+            and not self.doc.motion.until
+        ):
+            for layer in self.cells.values():
+                if layer.breaks and layer.geometry[0].width != layout.width:
+                    layer.clear_wraps()
+                    reflow = True
+        self.wrap_width.update(layout, self.defer_resize)
+        return reflow
+
     def draw(self):
         d, v = self.doc, self.view
         if d.invalid:
@@ -190,7 +209,7 @@ class Renderer:
         # Sublime can rewrap before our first resize callback. Commit the
         # native column with the cell geometry, including between drags.
         self.defer_resize = pref("defer_resize", True)
-        self.wrap_width.update(layout, self.defer_resize)
+        reflow = self.commit_wrap_width(layout)
         self.viewport_height = int(v.viewport_extent()[1])
         self.buffer_change = v.change_count()
         if self.resize_anchor and self.layout and layout.width != self.layout.width:
@@ -316,7 +335,7 @@ class Renderer:
         for part in rows:
             if part[0] in changed or part[0] in self.pending:
                 self.pending[part[0]] = part
-        self.drain()
+        self.drain(reflow=reflow)
         if v.settings().get("subl_book_command") and getattr(d, "align_pending", False):
             d.align_pending = False
             d.align_cell()
@@ -360,8 +379,8 @@ class Renderer:
                 if key in self.output_html:
                     self.deferred.add(key)
 
-    def drain(self):
-        """Keep old layers mounted until their replacements can be drawn."""
+    def drain(self, *, reflow=False):
+        """Prioritize visible cells, then use spare time for nearby cells."""
         v, d = self.view, self.doc
         parts = d.model.parts
         region = v.visible_region()
@@ -369,7 +388,7 @@ class Renderer:
         x, y = v.viewport_position()
         anchor = v.text_to_layout(first)[1] if y > 0 else None
         visible = visible_range(
-            parts, first, region.end(), overscan=0 if d.motion.until else 2
+            parts, first, region.end(), overscan=0 if reflow or d.motion.until else 2
         )
         self.outputs.visible = {parts[i][0] for i in visible}
         if d.motion.until:
@@ -417,17 +436,19 @@ class Renderer:
         # Reflowing a long line can expose a cell that was below the fold
         # when we took the visible range. Resolve it before returning control
         # to Sublime, even if there won't be another resize event.
-        if (
-            d.motion.until
-            and visible.stop < len(parts)
-            and any(self.cells[k].breaks for k in painted)
+        if visible.stop < len(parts) and (
+            reflow or (d.motion.until and any(self.cells[k].breaks for k in painted))
         ):
+            bottom = y + self.viewport_height
+            if reflow and anchor is not None:
+                # Account for the scroll correction at the end of this pass.
+                bottom += v.text_to_layout(first)[1] - anchor
             for i in range(visible.stop, len(parts)):
                 part = parts[i]
                 key = part[0]
                 if (
                     key not in self.index.previous
-                    or v.text_to_layout(part[1])[1] >= y + self.viewport_height
+                    or v.text_to_layout(part[1])[1] >= bottom
                 ):
                     break
                 self.outputs.visible.add(key)

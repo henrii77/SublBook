@@ -5,6 +5,7 @@ from math import ceil
 
 import sublime
 
+from .frames import WINDOW_THRESHOLD
 from .layout import INLINE
 
 EDGES = "subl_book.resize_edges"
@@ -59,6 +60,12 @@ class HeldFrame:
     def __init__(self, renderer):
         self.view = renderer.view
         self.layout = renderer.layout
+        # Both native rewrapping and remounting a window of cells can
+        # block the next step of a window animation.
+        windowed = len(renderer.doc.model.parts) > WINDOW_THRESHOLD
+        self.wait_for_animation = windowed or any(
+            layer.breaks for layer in renderer.cells.values()
+        )
         self.annotations = []
         try:
             self.pin_edges(renderer)

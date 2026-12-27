@@ -3,6 +3,7 @@
 Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
 Use mode="sweep" for 60 event-loop changes per workload without tracing.
 Use mode="deferred" to check a continuous drag and the final reflow.
+Add scenarios=("edge",) to reproduce a widening animation over Angle autolink.
 Use mode="snap" to catch native wrapping before the first resize callback.
 Use mode="onset" for isolated resizes after activity and after idle.
 Use mode="columns" to compare code positions on successive nearby widths.
@@ -150,7 +151,8 @@ def cases(window, module, mode, scenarios, report):
                     report(result)
                     yield 1
                     continue
-                window.set_layout(bench["split"](0.88))
+                widen = mode == "deferred" and scenario == "edge"
+                window.set_layout(bench["split"](0.5 if widen else 0.88))
                 window.focus_view(v)
                 doc.init()
                 if mode == "columns":
@@ -172,7 +174,7 @@ def cases(window, module, mode, scenarios, report):
                 elif mode == "snap":
                     result = yield from snap(window, doc)
                 elif mode == "deferred":
-                    result = yield from deferred(window, doc)
+                    result = yield from deferred(window, doc, widen=widen)
                 elif mode == "isolate":
                     result = isolate(window, doc, group)
                 else:
@@ -278,9 +280,25 @@ def snap(window, doc):
     return {"stable_positions": samples}
 
 
-def deferred(window, doc):
+def deferred(window, doc, *, widen=False):
     """Count redraws during a drag separately from post-drag preview updates."""
     view, renderer = doc.view, doc.renderer
+    if widen:
+        key, head, _, _ = next(
+            part
+            for part in doc.model.parts
+            if view.substr(view.line(part[2])) == "### Angle autolink"
+        )
+        doc.focus(key, scroll=False)
+        doc.draw()
+        view.set_viewport_position((0, view.text_to_layout(head)[1] - 75), False)
+        yield 450
+        yield from bench["wait_for_layout"](doc)
+        fractions = (0.58, 0.66, 0.74, 0.83, 0.92, 0.99)
+    else:
+        # Narrow then widen, ending at a different size from the start.
+        fractions = [0.88 - (i + 1) * 0.01 for i in range(30)]
+        fractions.extend(0.58 + (i + 1) * 0.012 for i in range(30))
     draw = doc.draw
     frames = []
     releases = 0
@@ -289,8 +307,9 @@ def deferred(window, doc):
         nonlocal releases
         if doc.motion.held is not None:
             releases += 1
+        begin = clock()
         draw()
-        frames.append(clock())
+        frames.append((begin, clock()))
 
     def native_state():
         settings = view.settings()
@@ -305,17 +324,17 @@ def deferred(window, doc):
     doc.draw = observed
     try:
         held = 0
-        for i in range(60):
+        for i, fraction in enumerate(fractions):
             bench["check_view"](window, doc)
-            # Narrow then widen, ending at a different size from the start.
-            fraction = 0.88 - (i + 1) * 0.01 if i < 30 else 0.58 + (i - 29) * 0.012
             # A short hold can end before the next 16 ms sample. Count
             # draws from the final size request as post-drag work.
             during = len(frames)
             start = clock()
             window.set_layout(bench["split"](fraction))
             view.viewport_extent()
-            yield max(1, 16 - round((clock() - start) * 1000))
+            # A delayed second step used to let the first width commit.
+            interval = 35 if widen and i == 0 else 16
+            yield max(1, interval - round((clock() - start) * 1000))
             held += doc.motion.held is not None
         yield 350
         yield from bench["wait_for_layout"](doc)
@@ -333,12 +352,14 @@ def deferred(window, doc):
             or native_state() != original
         ):
             raise RuntimeError("Deferred resize failed to restore the notebook")
+        begin, end = frames[during]
         return {
             "held_samples": held,
             "holds_released": releases,
             "draws_during": during,
             "draws_after": len(frames) - during,
-            "first_redraw_ms": round((frames[during] - start) * 1000, 2),
+            "first_redraw_ms": round((end - start) * 1000, 2),
+            "draw_ms": round((end - begin) * 1000, 2),
         }
     finally:
         doc.draw = draw

@@ -48,6 +48,7 @@ api = SimpleNamespace(
     load_settings=lambda _: {},
 )
 with patch.dict(sys.modules, sublime=api, resize_test_package=package):
+    from resize_test_package.rendering import renderer as renderer_module
     from resize_test_package.rendering.renderer import Decorations, Renderer
     from resize_test_package.rendering.wraps import Row, WrapCache, predict
 
@@ -281,6 +282,68 @@ class Frames(unittest.TestCase):
         self.view = Mock()
         self.g = Layout.measure(945, 22, 10.2, 0, {})
         self.layer = Decorations(self.view, "a")
+
+    def test_only_obsolete_wrap_pairs_are_removed_before_native_reflow(self):
+        doc = SimpleNamespace(
+            view=self.view, session=Mock(), motion=SimpleNamespace(until=0)
+        )
+        renderer = Renderer(doc)
+        renderer.layout = self.g
+        renderer.defer_resize = True
+        renderer.wrap_width = Mock(columns=self.g.held_columns)
+        target = replace(self.g, width=1905)
+        layer = self.layer
+        layer.geometry = (self.g, "url")
+        layer.breaks = {1: [(83, 25)]}
+        layer.wrap_ids = {1: [12, 13]}
+        layer.wrap_ranges = {1: (895, 905)}
+        current = Mock(geometry=(target,), breaks={1: [(180, 25)]})
+        short = Mock(geometry=(self.g,), breaks={})
+        renderer.cells = {"a": layer, "b": current, "c": short}
+
+        self.assertFalse(renderer.commit_wrap_width(self.g))
+        self.view.erase_phantoms.assert_not_called()
+
+        def commit(layout, enabled):
+            self.assertEqual(layout, target)
+            self.assertTrue(enabled)
+            self.assertFalse(layer.breaks or layer.wrap_ids or layer.wrap_ranges)
+            self.assertCountEqual(
+                [c.args[0] for c in self.view.erase_phantoms.call_args_list],
+                [layer.wrap, layer.continuations],
+            )
+
+        renderer.wrap_width.update.side_effect = commit
+        self.assertTrue(renderer.commit_wrap_width(target))
+        current.clear_wraps.assert_not_called()
+        short.clear_wraps.assert_not_called()
+        self.view.erase_regions.assert_not_called()
+
+    def test_release_paints_newly_exposed_cell_before_offscreen_neighbors(self):
+        parts = [("a", 0, 2, 20), ("b", 22, 24, 40), ("c", 42, 44, 60)]
+        doc = SimpleNamespace(
+            view=self.view,
+            session=Mock(),
+            motion=SimpleNamespace(until=0),
+            model=SimpleNamespace(parts=parts),
+        )
+        renderer = Renderer(doc)
+        renderer.layout = self.g
+        renderer.viewport_height = 600
+        renderer.gutter = False
+        renderer.index.previous = {k: Mock() for k, *_ in parts}
+        renderer.cells = {k: Mock(lines=[], breaks={}) for k, *_ in parts}
+        renderer.pending = {p[0]: p for p in parts}
+        self.view.visible_region.return_value = Region(0, 14)
+        self.view.viewport_position.return_value = (0, 0)
+        self.view.text_to_layout.side_effect = lambda p: (0, 570 if p == 22 else 600)
+        renderer.paint = Mock()
+        # Even with the time budget exhausted, cell B has become visible.
+        with patch.object(renderer_module, "BUDGET", 0):
+            renderer.drain(reflow=True)
+        self.assertEqual(renderer.last_painted, {"a", "b"})
+        self.assertEqual(renderer.outputs.visible, {"a", "b"})
+        self.assertEqual(list(renderer.pending), ["c"])
 
     def test_guide_compensates_for_zoom_and_has_a_narrow_fallback(self):
         for em in (7, 10.2, 14.4, 19.2):

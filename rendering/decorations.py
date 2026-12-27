@@ -114,9 +114,13 @@ class Decorations:
         self.wrap_ids.clear()
         self.previous_source = None
 
-    def dispose(self):
+    def clear_wraps(self):
         self.clear_continuations()
         self.view.erase_phantoms(self.wrap)
+        self.breaks.clear()
+
+    def dispose(self):
+        self.clear_wraps()
         self.view.erase_regions(self.name)
         self.view.erase_regions(self.name + ".fold")
         self.spacers.update([])

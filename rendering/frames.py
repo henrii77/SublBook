@@ -50,7 +50,11 @@ class Motion:
         # A late probe followed by a short one can underestimate the frame
         # interval. During an animation allow at least two frame intervals.
         pause = DEFER_SETTLE
-        if self.last_change is not None:
+        if self.held is not None and self.held.wait_for_animation:
+            # Protect expensive frames even on the first step, before
+            # there's a cadence to measure.
+            pause = MAX_DEFER_SETTLE
+        elif self.last_change is not None:
             gap = now - self.last_change
             if gap <= MAX_DEFER_SETTLE:
                 pause = min(MAX_DEFER_SETTLE, 2 * max(FRAME_MS / 1000, gap))

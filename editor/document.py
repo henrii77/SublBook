@@ -191,7 +191,7 @@ class Notebook:
     def draw_scheduled(self):
         # Preview completions and kernel updates can share the release draw.
         # Text commands and immediate edits still call draw() directly.
-        if self.redraw and not self.motion.dragging:
+        if self.redraw and self.motion.held is None:
             self.draw()
 
     def edit_markdown(self, key):

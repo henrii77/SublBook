@@ -22,6 +22,7 @@ with patch.dict(
         IDLE_MS,
         PROBE_MS,
         RESIZE_MS,
+        WINDOW_THRESHOLD,
         Motion,
     )
     from monitor_test_package.rendering.hold import WrapWidth
@@ -69,11 +70,13 @@ class Monitor(unittest.TestCase):
         doc = SimpleNamespace(
             view=view,
             renderer=renderer,
+            model=SimpleNamespace(parts=range(1)),
             motion=Motion(),
             invalid="",
             redraw=False,
             draw=Mock(),
         )
+        renderer.doc = doc
         doc.motion.sample((918, 680), self.now)
         doc.motion.active_until = self.now + 1
         document.BOOKS[key] = doc
@@ -91,7 +94,6 @@ class Monitor(unittest.TestCase):
         doc = self.doc
         doc.status = Mock()
         doc.scheme_files = ("local", "navigation")
-        doc.renderer.doc = doc
         doc.renderer.view = doc.view
         doc.renderer.cells = {}
         doc.renderer.layout = Layout.measure(913, 24, 10.2, 0, {})
@@ -208,6 +210,48 @@ class Monitor(unittest.TestCase):
         self.tick(PROBE_MS)
         doc.draw.assert_called_once()
 
+    def test_wrapped_animation_waits_through_first_gap_and_scheduled_draw(self):
+        settings = self.deferred_view()
+        doc = self.doc
+        doc.renderer.cells = {"url": SimpleNamespace(lines=[], breaks={2: [(84, 20)]})}
+        initial = settings["wrap_width"]
+        doc.view.viewport_extent.return_value = (1102, 680)
+        self.tick(PROBE_MS)
+        doc.redraw = True
+        document.Notebook.draw_scheduled(doc)
+        # The main loop was busy past the ordinary 15 ms deadline.
+        self.now += 0.028
+        self.tick(PROBE_MS)
+        self.assertEqual(settings["wrap_width"], initial)
+        doc.draw.assert_not_called()
+        for width in (1256, 1409, 1910):
+            doc.view.viewport_extent.return_value = (width, 680)
+            self.tick(PROBE_MS)
+        for _ in range(6):
+            self.tick(PROBE_MS)
+        doc.draw.assert_not_called()
+        self.tick(2)
+        doc.draw.assert_called_once()
+        self.assertEqual(doc.motion.size, (1910, 680))
+        self.assertFalse(doc.redraw)
+        self.assertIsNone(doc.motion.held)
+
+    def test_large_unwrapped_notebook_waits_for_animation_but_not_mouse_up(self):
+        self.deferred_view()
+        doc = self.doc
+        doc.model.parts = range(WINDOW_THRESHOLD + 1)
+        doc.view.viewport_extent.return_value = (900, 680)
+        for _ in range(4):
+            self.tick(PROBE_MS)
+        doc.draw.assert_not_called()
+        doc.view.viewport_extent.return_value = (850, 680)
+        document.primary_button_down.return_value = True
+        self.tick(PROBE_MS)
+        self.assertTrue(doc.motion.dragging)
+        document.primary_button_down.return_value = False
+        self.tick(DRAG_MS)
+        doc.draw.assert_called_once()
+
     def test_wrap_width_is_committed_before_any_resize_callback(self):
         settings = self.deferred_view()
         renderer = self.doc.renderer
@@ -250,6 +294,7 @@ class Monitor(unittest.TestCase):
         view = doc.view
         layer = Mock()
         layer.name = "cell"
+        layer.breaks = {}
         layer.lines = [SimpleNamespace(a=0, b=6), SimpleNamespace(a=7, b=7)]
         layer.line_state = (0, 7, "source\n", "spacer", 1)
         layer.annotation_state = ((), "stroke", "color", "background")
