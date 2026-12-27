@@ -121,7 +121,7 @@ class SublBookEvents(sublime_plugin.EventListener):
         if not doc:
             return
         doc.motion_cell = None
-        # Vintage calls show() after the nested motion has finished.
+        # Vintage scrolls explicitly for half-page jumps and calls show() for gg/G.
         if getattr(doc, "motion_viewport", None) is not None:
             v.set_viewport_position(doc.motion_viewport, False)
             doc.motion_viewport = None
@@ -139,11 +139,13 @@ class SublBookEvents(sublime_plugin.EventListener):
             and command not in ("drag_select", COMMAND, COMMAND + "_mode")
         ):
             doc.motion_cell = doc.current()
+            if command == "vi_scroll_lines" or (
+                command == "set_motion" and args and args.get("motion") == "vi_goto_line"
+            ):
+                doc.motion_viewport = v.viewport_position()
             # Vintage runs nested commands before Sublime reports selection changes.
             # Keep repeat, direction and character arguments visible to Vintage.
             if command in ("set_motion", "set_action_motion", "set_action") and args:
-                if args.get("motion") == "vi_goto_line":
-                    doc.motion_viewport = v.viewport_position()
                 updated = dict(args)
                 if args.get("motion") and args["motion"] != COMMAND + "_vintage_motion":
                     updated["motion_args"] = dict(args.get("motion_args") or {}, inner=args["motion"])

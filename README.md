@@ -86,7 +86,7 @@ SublBook automatically uses Vintage inside cells when Sublime Text’s built-in 
 
 Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode.
 
-Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
+Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. With Vintage control keys enabled, `Ctrl+D` and `Ctrl+U` move the caret half a page down or up within the cell and keep the notebook view fixed. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
 
 These additional shortcuts work in Vintage command mode.
 
