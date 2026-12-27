@@ -10,6 +10,10 @@ from .document import open_book
 R = sublime.Region
 
 
+def vintage_editing(v):
+    return not v.settings().get("subl_book_command") and pref("keyboard") == "vintage"
+
+
 class SublBookEvents(sublime_plugin.EventListener):
     def on_load(self, v):
         self.auto(v)
@@ -24,12 +28,14 @@ class SublBookEvents(sublime_plugin.EventListener):
 
     def hide_vintage_status(self, v):
         # Vintage writes its own status after selection and focus events.
-        if v.id() in BOOKS and pref("keyboard") == "jupyter":
+        if v.id() not in BOOKS:
+            return
 
-            def clear():
-                if v.is_valid() and v.id() in BOOKS and pref("keyboard") == "jupyter":
-                    v.erase_status("mode")
+        def clear():
+            if v.is_valid() and v.id() in BOOKS and not vintage_editing(v):
+                v.erase_status("mode")
 
+        if not vintage_editing(v):
             sublime.set_timeout(clear)
 
     def auto(self, v):
@@ -60,16 +66,18 @@ class SublBookEvents(sublime_plugin.EventListener):
         if not key.startswith(COMMAND + "_"):
             return
         key = key[len(COMMAND) + 1 :]
-        if key not in ("vintage", "jupyter", "nav"):
+        if key not in ("vintage", "vintage_insert", "nav", "notebook"):
             return
         if v.id() not in BOOKS:
             return False
-        vintage = pref("keyboard", "jupyter") == "vintage"
-        return {
-            "vintage": vintage and bool(v.settings().get("command_mode")),
-            "jupyter": not vintage,
-            "nav": not vintage and bool(v.settings().get("subl_book_command")),
-        }[key]
+        if key == "notebook":
+            return True
+        if key == "nav":
+            return bool(v.settings().get("subl_book_command"))
+        if not vintage_editing(v):
+            return False
+        normal = bool(v.settings().get("command_mode"))
+        return normal if key == "vintage" else not normal
 
     def on_selection_modified(self, v):
         self.hide_vintage_status(v)
@@ -161,7 +169,7 @@ class SublBookEvents(sublime_plugin.EventListener):
                     ]
                 ):
                     return (COMMAND, {"action": "noop"})
-        if doc and pref("keyboard") == "jupyter" and command == "exit_insert_mode":
+        if doc and command == "exit_insert_mode" and not vintage_editing(v):
             return (COMMAND + "_mode", dict(nav=True))
         if doc and command in (
             "save",

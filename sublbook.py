@@ -99,20 +99,7 @@ class SublBookPresetCommand(sublime_plugin.WindowCommand):
         s.set("keyboard", keyboard)
         sublime.save_settings(SETTING)
         for doc in BOOKS.values():
-            if doc.view.settings().get("subl_book_command"):
-                doc.clear_marker()
-                doc.view.set_read_only(False)
-                doc.view.erase_status("subl_book.mode")
-            for key in list(doc.markdown_previews):
-                doc.edit_markdown(key)
-            doc.view.settings().erase("subl_book_command")
-            doc.notebook_gutter()
-            apply_scheme(doc.view)
-            doc.view.erase_status("subl_book.mode")
-            if keyboard == "jupyter":
-                doc.view.run_command(COMMAND + "_mode", dict(nav=True))
-            elif doc.view.settings().get("vintage_start_in_command_mode"):
-                doc.view.run_command("exit_insert_mode")
+            doc.view.run_command(COMMAND + "_mode", dict(nav=True))
         sublime.status_message("SublBook • " + keyboard.title() + " keys")
 
 
@@ -127,30 +114,32 @@ class SublBookModeCommand(sublime_plugin.TextCommand):
         doc = BOOKS.get(v.id())
         if not doc:
             return
-        if pref("keyboard") == "jupyter":
-            if v.settings().get("command_mode"):
-                v.run_command("enter_insert_mode")
-                v.run_command("unmark_undo_groups_for_gluing")
-            v.settings().set("command_mode", False)
-            v.settings().set("inverse_caret_state", False)
-            v.erase_status("mode")
+        vintage = pref("keyboard") == "vintage"
+        if nav and v.is_auto_complete_visible():
+            v.run_command("hide_auto_complete")
+        if v.settings().get("command_mode"):
+            # A pending Vintage operator must not carry over to the next cell.
+            v.run_command("vi_cancel_current_action")
+        v.settings().set("command_mode", False)
+        v.settings().set("inverse_caret_state", False)
         v.settings().set("subl_book_command", nav)
         apply_scheme(v)
         if not nav:
             doc.edit_markdown(doc.current())
             doc.clear_marker()
         v.set_read_only(nav)
-        if not nav and v.settings().get("command_mode"):
-            v.run_command("enter_insert_mode")
-        if pref("keyboard") == "jupyter":
-            v.set_status("subl_book.mode", "Cell navigation" if nav else "Editing cell")
-            doc.schedule()
-            if nav and not doc.invalid:
-                if v.has_non_empty_selection_region():
-                    doc.focus(doc.current())
-                doc.align_cell()
-        else:
+        if vintage and not nav:
             v.erase_status("subl_book.mode")
+            v.run_command("enter_insert_mode")
+        else:
+            v.run_command("unmark_undo_groups_for_gluing")
+            v.erase_status("mode")
+            v.set_status("subl_book.mode", "Cell navigation" if nav else "Editing cell")
+        doc.schedule()
+        if nav and not doc.invalid:
+            if v.has_non_empty_selection_region():
+                doc.focus(doc.current())
+            doc.align_cell()
 
 
 # Sublime derives the command ID from the class name. The opt-in comparison

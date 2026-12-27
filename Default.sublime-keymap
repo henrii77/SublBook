@@ -28,7 +28,8 @@
     {"keys": [" ", "n", "o"], "command": "subl_book", "args": {"action": "fold"}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_vintage"}]},
     {"keys": ["]", "c"], "command": "subl_book", "args": {"action": "next"}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_vintage"}]},
     {"keys": ["[", "c"], "command": "subl_book", "args": {"action": "previous"}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_vintage"}]},
-    {"keys": ["escape"], "command": "subl_book_mode", "args": {"nav": true}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_jupyter"}]},
+    {"keys": ["ctrl+["], "command": "exit_insert_mode", "context": [{"key": "subl_book_vintage_insert"}]},
+    {"keys": ["escape"], "command": "subl_book_mode", "args": {"nav": true}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_notebook"}]},
     {"keys": ["enter"], "command": "subl_book_mode", "args": {"nav": false}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_nav"}]},
     {"keys": ["j"], "command": "subl_book", "args": {"action": "next"}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_nav"}]},
     {"keys": ["k"], "command": "subl_book", "args": {"action": "previous"}, "context": [{"key": "setting.subl_book"}, {"key": "setting.is_widget", "operand": false}, {"key": "subl_book_nav"}]},
@@ -43,8 +44,8 @@
     {"keys": ["down"], "command": "subl_book", "args": {"action": "next"}, "context": [{"key": "subl_book_nav"}]},
     {"keys": ["alt+up"], "command": "subl_book", "args": {"action": "up"}, "context": [{"key": "subl_book_nav"}]},
     {"keys": ["alt+down"], "command": "subl_book", "args": {"action": "down"}, "context": [{"key": "subl_book_nav"}]},
-    {"keys": ["ctrl+alt+up"], "command": "subl_book", "args": {"action": "previous"}, "context": [{"key": "subl_book_jupyter"}]},
-    {"keys": ["ctrl+alt+down"], "command": "subl_book", "args": {"action": "next"}, "context": [{"key": "subl_book_jupyter"}]},
-    {"keys": ["shift+alt+enter"], "command": "subl_book", "args": {"action": "all"}, "context": [{"key": "subl_book_jupyter"}]},
+    {"keys": ["ctrl+alt+up"], "command": "subl_book", "args": {"action": "previous"}, "context": [{"key": "subl_book_notebook"}]},
+    {"keys": ["ctrl+alt+down"], "command": "subl_book", "args": {"action": "next"}, "context": [{"key": "subl_book_notebook"}]},
+    {"keys": ["shift+alt+enter"], "command": "subl_book", "args": {"action": "all"}, "context": [{"key": "subl_book_notebook"}]},
     {"keys": ["o"], "command": "subl_book", "args": {"action": "fold"}, "context": [{"key": "subl_book_nav"}]}
 ]

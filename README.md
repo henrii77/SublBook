@@ -31,7 +31,7 @@ Open **Tools → Command Palette** (`⌘⇧P` on macOS) and type `SublBook`. Not
 | Recover Draft… | Reopen an unsaved draft stored on this computer. |
 | Save Notebook | Save cells, outputs and metadata to the notebook file. |
 | Save Notebook As… | Save the notebook under a new name or location. |
-| Run Cell | Run the selected code cell or preview Markdown in Jupyter mode. |
+| Run Cell | Run the selected code cell or preview Markdown. |
 | Run Cell and Advance | Run the cell and select the next one, adding a cell at the end if needed. |
 | Run Cell and Insert Below | Run the cell and insert a code cell below it. |
 | Run All | Run all code cells in notebook order. |
@@ -84,7 +84,11 @@ The tables use macOS key names. `Option` is `Alt`. Press keys joined by `+` toge
 <details>
 <summary>Vintage shortcuts</summary>
 
-Choose **SublBook: Use Vintage Keys** and enter Vintage command mode. To switch back, choose **SublBook: Use Jupyter Keys**.
+Enable Sublime Text’s built-in **Vintage** package and choose **SublBook: Use Vintage Keys**. The notebook navigation shortcuts above still work. Each time you press `Enter` to edit a cell, you start in insert mode, even if `vintage_start_in_command_mode` is enabled.
+
+Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode. Choose **SublBook: Use Jupyter Keys** to turn off Vintage editing in notebooks.
+
+These additional shortcuts work in Vintage command mode.
 
 | Action | Shortcut |
 | --- | --- |
@@ -104,7 +108,7 @@ Choose **SublBook: Use Vintage Keys** and enter Vintage command mode. To switch 
 
 ## Language support
 
-SublBook currently runs **Python only**. In Jupyter mode, press `Ctrl+Enter` on a Markdown cell to preview it or `Enter` to edit the source. Markdown previews use `mdpopups` from Package Control. SublBook renders math with Matplotlib without starting a kernel.
+SublBook currently runs **Python only**. Press `Ctrl+Enter` on a Markdown cell to preview it or `Enter` to edit the source. Markdown previews use `mdpopups` from Package Control. SublBook renders math with Matplotlib without starting a kernel.
 
 Markdown previews wrap long web addresses while preserving the link destination. Pipe tables with a header and separator row use the same grid as DataFrame outputs. Use the arrows above a table to page through columns or move between groups of 25 rows. Editing the cell reveals the original Markdown.
 

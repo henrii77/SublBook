@@ -52,7 +52,7 @@ class Notebook:
         self.view.settings().set("line_numbers", False)
         gutter = pref("notebook_gutter", False)
         self.view.settings().set("gutter", gutter)
-        self.view.settings().set("mini_diff", gutter and pref("keyboard") == "jupyter")
+        self.view.settings().set("mini_diff", gutter)
         self.view.settings().set("fold_buttons", False)
         # Move the leading transparent inset of inline phantoms off the canvas.
 
@@ -88,8 +88,7 @@ class Notebook:
         v.settings().set("draw_indent_guides", False)
         v.settings().set("line_padding_top", 0)
         v.settings().set("line_padding_bottom", 0)
-        if pref("keyboard") == "jupyter":
-            v.run_command(COMMAND + "_mode", dict(nav=True))
+        v.run_command(COMMAND + "_mode", dict(nav=True))
         self.replace(self.model.keys(), self.model.keys()[0])
         # LSP reads the syntax and projects code regions when the URI changes.
         self.set_notebook_path()
@@ -291,7 +290,7 @@ class Notebook:
             at = parts.indices.get(key or self.current())
             if at is None:
                 return
-            if pref("keyboard") == "jupyter" and not self.view.settings().get("subl_book_command"):
+            if not self.view.settings().get("subl_book_command"):
                 self.view.run_command(COMMAND + "_mode", dict(nav=True))
             target = at + (1 if action == "next" else -1)
             self.focus(parts[max(0, min(target, len(parts) - 1))][0])
@@ -328,16 +327,11 @@ class Notebook:
                     self.choose(lambda: self.action(action, k))
                     return
                 self.submit("run", todo)
-            if pref("keyboard") == "jupyter" and (
-                action in ("advance", "run_add")
-                or (action == "run" and cell["cell_type"] == "markdown")
+            if action in ("advance", "run_add") or (
+                action == "run" and cell["cell_type"] == "markdown"
             ):
                 self.view.run_command(COMMAND + "_mode", dict(nav=True))
-            if (
-                action != "all"
-                and cell["cell_type"] == "markdown"
-                and pref("keyboard") == "jupyter"
-            ):
+            if action != "all" and cell["cell_type"] == "markdown":
                 self.preview_markdown(k)
             if action == "run_add" or (action == "advance" and i == len(keys) - 1):
                 self.action("add", k)
