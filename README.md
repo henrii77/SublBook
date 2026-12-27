@@ -82,11 +82,13 @@ The tables use macOS key names. `Option` is `Alt`. Press keys joined by `+` toge
 <details>
 <summary>Vintage shortcuts</summary>
 
-SublBook automatically uses Vintage inside cells when Sublime Text’s built-in **Vintage** package is enabled. When it’s disabled, cells use standard text editing. The same notebook navigation shortcuts work in both cases. Each time you press `Enter` to edit a cell, you start in insert mode, even if `vintage_start_in_command_mode` is enabled.
+SublBook automatically uses Vintage inside cells when Sublime Text’s built-in **Vintage** package is enabled. When it’s disabled, cells use standard text editing. The standard notebook navigation shortcuts work in both cases. Each time you press `Enter` to edit a cell, you start in insert mode, even if `vintage_start_in_command_mode` is enabled.
 
 Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode.
 
 Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. With Vintage control keys enabled, `Ctrl+D` and `Ctrl+U` move the caret half a page down or up within the cell and keep the notebook view fixed. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
+
+With Vintage enabled, **cell navigation** also supports `gg` for the first cell and `Shift+G` for the last. Press `Ctrl+W` then `v` for two side-by-side panes, or `Ctrl+W` then `q` to close the current pane.
 
 These additional shortcuts work in Vintage command mode.
 

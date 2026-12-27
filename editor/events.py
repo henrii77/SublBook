@@ -6,7 +6,7 @@ import sublime_plugin
 from ..core.runtime import BOOKS, COMMAND, COMPARISON, pref
 from ..kernel.environment import ensure
 from .document import open_book
-from .keyboard import vintage_editing
+from .keyboard import vintage_editing, vintage_enabled
 from .selection import constrain_motion
 
 R = sublime.Region
@@ -64,14 +64,15 @@ class SublBookEvents(sublime_plugin.EventListener):
         if not key.startswith(COMMAND + "_"):
             return
         key = key[len(COMMAND) + 1 :]
-        if key not in ("vintage", "vintage_insert", "nav", "notebook"):
+        if key not in ("vintage", "vintage_insert", "vintage_nav", "nav", "notebook"):
             return
         if v.id() not in BOOKS:
             return False
         if key == "notebook":
             return True
-        if key == "nav":
-            return bool(v.settings().get("subl_book_command"))
+        if key in ("nav", "vintage_nav"):
+            nav = bool(v.settings().get("subl_book_command"))
+            return nav and (key == "nav" or vintage_enabled())
         if not vintage_editing(v):
             return False
         normal = bool(v.settings().get("command_mode"))

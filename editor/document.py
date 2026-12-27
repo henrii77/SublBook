@@ -295,6 +295,10 @@ class Notebook:
             ):
                 self.submit(action)
             return
+        if action in ("first", "last"):
+            if not self.invalid and self.model.parts:
+                self.focus(self.model.parts[0 if action == "first" else -1][0])
+            return
         if action in ("next", "previous") and not self.invalid:
             parts = self.model.parts
             at = parts.indices.get(key or self.current())

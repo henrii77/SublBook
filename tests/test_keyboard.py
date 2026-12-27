@@ -86,3 +86,18 @@ class Keyboard(unittest.TestCase):
         commands = json.loads((ROOT / "Default.sublime-commands").read_text())
         self.assertNotIn("subl_book_preset", {c["command"] for c in commands})
         self.assertNotIn('"keyboard"', (ROOT / "SublBook.sublime-settings").read_text())
+
+    def test_vintage_navigation_bindings(self):
+        bindings = json.loads((ROOT / "Default.sublime-keymap").read_text())
+        nav = {
+            tuple(binding["keys"]): binding
+            for binding in bindings
+            if {"key": "subl_book_vintage_nav"} in binding.get("context", [])
+        }
+        for keys, action in [(("g", "g"), "first"), (("G",), "last")]:
+            self.assertEqual(nav[keys]["command"], "subl_book")
+            self.assertEqual(nav[keys]["args"], {"action": action})
+        self.assertEqual(nav["ctrl+w", "q"]["command"], "close_pane")
+        split = nav["ctrl+w", "v"]
+        self.assertEqual(split["command"], "set_layout")
+        self.assertEqual(split["args"]["cells"], [[0, 0, 1, 1], [1, 0, 2, 1]])
