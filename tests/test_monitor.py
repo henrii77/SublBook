@@ -115,13 +115,13 @@ class Monitor(unittest.TestCase):
         doc.renderer.pending = True
         doc.renderer.scrolled.return_value = True
         for size in ((620, 480), (940, 700), (880, 660)):
-            self.now += DEFER_SETTLE * 0.7
+            self.now += DEFER_SETTLE * 0.7 - PROBE_MS / 1000
             doc.view.viewport_extent.return_value = size
             self.tick(PROBE_MS)
             self.assertIs(doc.motion.held, held)
-        self.assertAlmostEqual(doc.motion.until - self.now, 0.030)
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.020)
         # The last probe before the deadline must still leave the frame alone.
-        self.now += (29 - PROBE_MS) / 1000
+        self.now += (19 - PROBE_MS) / 1000
         self.tick(PROBE_MS)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
