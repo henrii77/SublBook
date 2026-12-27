@@ -88,11 +88,12 @@ Enable Sublime Text’s built-in **Vintage** package and choose **SublBook: Use 
 
 Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode. Choose **SublBook: Use Jupyter Keys** to turn off Vintage editing in notebooks.
 
+Vintage motions stay within the current cell. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
+
 These additional shortcuts work in Vintage command mode.
 
 | Action | Shortcut |
 | --- | --- |
-| Previous / next cell | `[ c` / `] c` |
 | Insert code above / below | `Space n a` / `Space n b` |
 | Insert Markdown below | `Space n m` |
 | Move cell up / down | `Space n Shift+K` / `Space n j` |

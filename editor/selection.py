@@ -28,7 +28,7 @@ def align_cell(doc):
     if not v.is_valid() or not v.sel():
         return
     key = doc.current()
-    _, head, start, end = doc.model.parts[doc.model.parts.indices[key]]
+    _, head, _, end = doc.model.parts[doc.model.parts.indices[key]]
     top = v.text_to_layout(head)[1]
     bottom = v.text_to_layout(end + 1)[1] + v.line_height()
     height = v.viewport_extent()[1]
@@ -40,3 +40,25 @@ def align_cell(doc):
 
 def current(doc):
     return doc.model.at(doc.view.sel()[0].b if doc.view.sel() else 0)
+
+
+def constrain_motion(doc, key, previous=None):
+    """Clip both ends, even when a motion replaces the original anchor."""
+    parts = doc.model.parts
+    if key not in parts.indices:
+        return
+    sel = doc.view.sel()
+    corrected = []
+    original = list(sel)
+    for i, r in enumerate(original):
+        a, b = doc.model.clamp_selection(r.a, r.b, cell=key)
+        if (a, b) == (r.a, r.b):
+            corrected.append(r)
+        elif previous and len(previous) == len(sel):
+            # j/k against a cell edge should leave the column unchanged.
+            corrected.append(previous[i])
+        else:
+            corrected.append(R(a, b, r.xpos))
+    if corrected != original:
+        sel.clear()
+        sel.add_all(corrected)

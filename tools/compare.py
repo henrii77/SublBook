@@ -35,6 +35,8 @@ def build(packages):
                 item["command"] = namespace(item["command"])
                 for context in item.get("context", []):
                     key = context["key"]
+                    if key == "vi_action":
+                        context["operand"] = namespace(context["operand"])
                     context["key"] = (
                         "setting.subl_book_next" if key == "setting.subl_book" else namespace(key)
                     )

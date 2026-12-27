@@ -27,6 +27,17 @@ class RegionProjection(unittest.TestCase):
             self.assertEqual(clamp(end, start), (end, start))
             self.assertEqual(clamp(start, anchor), (start, anchor))
 
+    def test_vintage_motion_uses_original_cell_even_when_anchor_moves(self):
+        clamp = self.model.clamp_selection
+        eof = len(self.body)
+        for key, _, start, end in self.model.parts:
+            with self.subTest(cell=key):
+                self.assertEqual(clamp(0, 0, cell=key), (start, start))
+                self.assertEqual(clamp(eof, eof, cell=key), (end, end))
+                self.assertEqual(clamp(eof, 0, cell=key), (end, start))
+                self.assertEqual(clamp(start, end + 1, cell=key), (start, end))
+                self.assertEqual(clamp(end, start, cell=key), (end, start))
+
     def test_round_trip(self):
         self.assertNotIn("# %%", self.body)
         self.model.read(self.body, reversed(self.spans))

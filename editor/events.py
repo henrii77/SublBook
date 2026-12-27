@@ -6,6 +6,7 @@ import sublime_plugin
 from ..core.runtime import BOOKS, COMMAND, COMPARISON, pref
 from ..kernel.environment import ensure
 from .document import open_book
+from .selection import constrain_motion
 
 R = sublime.Region
 
@@ -83,6 +84,8 @@ class SublBookEvents(sublime_plugin.EventListener):
         self.hide_vintage_status(v)
         d = BOOKS.get(v.id())
         if d and not d.muting and hasattr(d, "active_cell"):
+            if getattr(d, "motion_cell", None) and not d.invalid:
+                constrain_motion(d, d.motion_cell)
             # The anchor stays in the starting cell even on a backwards drag.
             if len(v.sel()) == 1 and not d.invalid and not v.sel()[0].empty():
                 region = v.sel()[0]
@@ -117,11 +120,33 @@ class SublBookEvents(sublime_plugin.EventListener):
                 d.schedule()
 
     def on_post_text_command(self, v, command, args):
+        if v.id() in BOOKS:
+            BOOKS[v.id()].motion_cell = None
         if command in ("unfold", "unfold_all", "fold") and v.id() in BOOKS:
             BOOKS[v.id()].schedule()
 
     def on_text_command(self, v, command, args):
         doc = BOOKS.get(v.id())
+        if (
+            doc
+            and not doc.invalid
+            and not doc.muting
+            and v.settings().get("command_mode")
+            and vintage_editing(v)
+            and command not in ("drag_select", COMMAND, COMMAND + "_mode")
+        ):
+            doc.motion_cell = doc.current()
+            # Vintage runs nested commands before Sublime reports selection changes.
+            # Keep repeat, direction and character arguments visible to Vintage.
+            if command in ("set_motion", "set_action_motion", "set_action") and args:
+                updated = dict(args)
+                if args.get("motion") and args["motion"] != COMMAND + "_vintage_motion":
+                    updated["motion_args"] = dict(args.get("motion_args") or {}, inner=args["motion"])
+                    updated["motion"] = COMMAND + "_vintage_motion"
+                if args.get("action") == "vi_delete":
+                    updated["action"] = COMMAND + "_vintage_delete"
+                if updated != args:
+                    return command, updated
         if doc and command == "select_all" and not doc.invalid and not doc.muting:
             return (COMMAND, {"action": "select_cell_source"})
         if doc and command in (
@@ -170,7 +195,7 @@ class SublBookEvents(sublime_plugin.EventListener):
                 ):
                     return (COMMAND, {"action": "noop"})
         if doc and command == "exit_insert_mode" and not vintage_editing(v):
-            return (COMMAND + "_mode", dict(nav=True))
+            return (COMMAND + "_mode", {"nav": True})
         if doc and command in (
             "save",
             "save_as",

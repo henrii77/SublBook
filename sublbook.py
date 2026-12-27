@@ -8,8 +8,9 @@ import sublime_plugin
 
 from .core.runtime import BOOKS, COMMAND, COMPARISON, RECOVERY, SETTING, pref
 from .editor.document import open_book
-from .editor.events import SublBookEvents as SublBookEvents
+from .editor.events import SublBookEvents  # noqa: F401 - registered by Sublime
 from .editor.projection import apply_edit
+from .editor.selection import constrain_motion
 from .kernel.environment import ensure
 from .rendering.theme import apply_scheme
 
@@ -41,6 +42,28 @@ class SublBookCommand(sublime_plugin.TextCommand):
 
     def is_enabled(self, action):
         return self.view.id() in BOOKS
+
+
+class SublBookVintageMotionCommand(sublime_plugin.TextCommand):
+    def run(self, edit, inner, **args):
+        doc = BOOKS.get(self.view.id())
+        if not doc or doc.invalid:
+            return
+        key = getattr(doc, "motion_cell", None) or doc.current()
+        vertical = inner == "move" and args.get("by") == "lines"
+        previous = list(self.view.sel()) if vertical else None
+        self.view.run_command(inner, args)
+        constrain_motion(doc, key, previous)
+
+
+class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
+    def run(self, edit, **args):
+        doc = BOOKS.get(self.view.id())
+        if doc and not doc.invalid:
+            # Linewise operators expand again after the motion, adding the
+            # newline that separates the last source line from cell padding.
+            constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
+            self.view.run_command("vi_delete", args)
 
 
 class SublBookHistoryCommand(sublime_plugin.WindowCommand):
@@ -99,7 +122,7 @@ class SublBookPresetCommand(sublime_plugin.WindowCommand):
         s.set("keyboard", keyboard)
         sublime.save_settings(SETTING)
         for doc in BOOKS.values():
-            doc.view.run_command(COMMAND + "_mode", dict(nav=True))
+            doc.view.run_command(COMMAND + "_mode", {"nav": True})
         sublime.status_message("SublBook • " + keyboard.title() + " keys")
 
 

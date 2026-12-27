@@ -187,9 +187,11 @@ class Model:
     def locate(self, point):
         return max(0, bisect_right(self.parts, point, key=lambda p: p[1]) - 1)
 
-    def clamp_selection(self, anchor, point):
+    def clamp_selection(self, anchor, point, *, cell=None):
         """Keep a directed selection inside the source where it started."""
-        _, _, start, end = self.parts[self.locate(anchor)]
+        # Some Vintage motions replace both endpoints, including the anchor.
+        index = self.locate(anchor) if cell is None else self.parts.indices[cell]
+        _, _, start, end = self.parts[index]
         return max(start, min(anchor, end)), max(start, min(point, end))
 
     def contains(self, a, b):
