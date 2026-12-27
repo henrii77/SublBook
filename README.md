@@ -167,9 +167,11 @@ Open a notebook and choose **Set Up** if prompted. Save open notebooks before re
 
 ### Rendering and resize behavior
 
-SublBook checks visible notebook panes every 64 ms at rest and every 32 ms for one second after a redraw. During a resize it targets 3 ms between checks. Sublime controls the actual timing. Frames follow the viewport as long as the measured text still fits. Wrapped lines use native text positions, and the right margin keeps the notebook canvas color throughout the drag.
+SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. During resize it targets 3 ms. Sublime controls the actual timing. Frames follow the viewport while measured text fits and the frame has room to expand. Wrapped lines reuse native anchors when their source and measured positions still match.
 
-Notebooks above 64 cells keep the visible region and eight neighboring cells on either side mounted. During a resize, the window narrows to two neighbors on either side and the renderer updates visible cells first. For tall cells whose text fits without wrapping, the renderer keeps line spacers near the viewport during a drag. Once the size has been stable for 140 ms, it restores the remaining spacers, reflows existing rich outputs to the final width, and refreshes offscreen cells in batches targeting 6 ms. A single expensive cell can exceed this budget.
+Notebooks above 64 cells keep the visible cells and eight neighbors on either side mounted. During resize this narrows to two neighbors on either side. After 140 ms at a stable width, SublBook reflows rich outputs and refreshes offscreen cells in batches targeting 6 ms. A single expensive cell can exceed this budget.
+
+In tall cells of at least 96 lines, SublBook first checks that every line fits without wrapping. It can then keep line spacers near the viewport during cell navigation and resize. Editing at a stable width restores the full set of spacers. The right margin keeps the notebook canvas color throughout the drag.
 
 New rich outputs reserve estimated space while loading. Image heights are cached on revisits. The scrollbar can change as actual heights become known. Visible previews take priority among queued jobs, with up to four requests in flight. Stream previews use a local prefix while copying and saving retain the full output.
 
@@ -177,7 +179,8 @@ A single edit inside a cell updates its source and shifts positions in blocks of
 
 ### Measuring performance
 
-- [tools/resize_benchmark.py](tools/resize_benchmark.py) changes an actual Sublime split width on the event loop. See the [performance report](docs/performance.md) for reproduction steps, measured speedups and limitations.
+- [tools/resize_benchmark.py](tools/resize_benchmark.py) changes an actual Sublime split width on the event loop. See the [native-first experiment](docs/native-first.md) and the [original resize report](docs/performance.md) for comparison data and limitations.
+- [tools/native_validation.py](tools/native_validation.py) checks cell positions, wrapped text, scrolling, native editing and spacer counts. It can also time edits next to wrapped lines.
 - [tools/benchmark.py](tools/benchmark.py) times nine simulated width changes in a 200-cell scratch notebook and checks the final geometry of mounted cells.
 - [tools/scale.py](tools/scale.py) runs in the Sublime console with the [comparison package](tools/compare.py) installed. It times 21 inserts and direct redraws per size from 10 through 10,000 cells. It checks source, Unicode edits, undo, redo and position consistency. Both editor benchmarks briefly block Sublime. They exclude deferred work and screen presentation.
 - Run `"$PYTHON" tools/scale_io.py` with the interpreter below to check 100 MB saves, reloads and recovery snapshots in temporary directories. This exercises the file and model code outside Sublime, excluding transport and view setup.

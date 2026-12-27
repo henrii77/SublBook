@@ -7,10 +7,10 @@ import sublime
 
 from ..core.notebook import text
 from ..core.runtime import SETTING, pref
-from .decorations import Decorations, rect
+from .decorations import ROW_THRESHOLD, Decorations, rect
 from .frames import BUDGET, PREFETCH, WINDOW_THRESHOLD, visible_range
 from .images import execution_badge
-from .layout import CANVAS_OVERLAP, INLINE, Layout
+from .layout import CANVAS_OVERLAP, GUIDE_LENGTH, INLINE, Layout
 from .markdown_preview import STYLE, fill_equations, render_markdown
 from .notebook_colors import blend
 from .outputs import CSS, Outputs
@@ -24,7 +24,7 @@ def width_guide(base):
     # Inline minihtml has an intrinsic width. Let Sublime wrap a zero-height
     # run of single-pixel spaces to its current viewport instead of replacing
     # every header and footer for each pixel of movement.
-    spaces = "\u200b " * 128
+    spaces = "\u200b " * GUIDE_LENGTH
     return f'<div style="padding-left:{base}px;height:0px;font-size:1px">{spaces}</div>'
 
 
@@ -48,6 +48,7 @@ class Renderer:
         self.resize_anchor = None
         self.scroll = None
         self.scroll_until = 0
+        self.row_windows = []
 
     def measure(self):
         v = self.view
@@ -75,6 +76,7 @@ class Renderer:
             layer.dispose()
             self.outputs.forget(key)
         self.cells.clear()
+        self.row_windows.clear()
         self.pending.clear()
         self.deferred.clear()
         self.output_html.clear()
@@ -124,7 +126,11 @@ class Renderer:
         d.markdown_previews = visible
 
     def scrolled(self, now):
-        if not self.doc.motion.until and len(self.doc.model.parts) <= WINDOW_THRESHOLD:
+        if (
+            not self.row_windows
+            and not self.doc.motion.until
+            and len(self.doc.model.parts) <= WINDOW_THRESHOLD
+        ):
             return False
         position = self.view.viewport_position()
         if position != self.scroll:
@@ -138,6 +144,10 @@ class Renderer:
         # region gets there. Recheck the region until the animation finishes.
         region = self.view.visible_region()
         self.remember_anchor(region.begin(), position)
+        if self.row_windows:
+            lookahead = self.prefetched_rows(region, guard=True)
+            if any(not layer.covers(lookahead) for layer in self.row_windows):
+                return True
         wanted = visible_range(self.doc.model.parts, region.begin(), region.end())
         return wanted.start < self.window.start or wanted.stop > self.window.stop
 
@@ -230,7 +240,7 @@ class Renderer:
             layer = self.cells.get(key)
             if (
                 layer
-                and len(layer.lines) >= 128
+                and len(layer.lines) >= ROW_THRESHOLD
                 and layer.line_state[:2] != (start, end)
             ):
                 changed.add(key)
@@ -334,12 +344,44 @@ class Renderer:
                 else:
                     self.pending[key] = part
                     update(key)
+        # Reflowing a long line can expose a cell that was below the fold
+        # when we took the visible range. Resolve it before returning control
+        # to Sublime, even if there won't be another resize event.
+        if (
+            d.motion.until
+            and visible.stop < len(parts)
+            and any(self.cells[k].breaks for k in painted)
+        ):
+            for i in range(visible.stop, len(parts)):
+                part = parts[i]
+                key = part[0]
+                if (
+                    key not in self.index.previous
+                    or v.text_to_layout(part[1])[1] >= y + self.viewport_height
+                ):
+                    break
+                self.outputs.visible.add(key)
+                if key in self.pending or self.needs_width(key):
+                    self.pending[key] = part
+                    update(key)
         if not d.motion.until:
             while self.pending and (not painted or monotonic() < deadline):
                 update(next(iter(self.pending)))
+        # Spacer updates never change the source or the vertical extent.
+        # Re-read the visible range after panels have changed the layout.
+        self.row_windows.clear()
+        row_region = None
         for key, layer in self.cells.items():
-            if key not in self.pending:
-                layer.fit_spacers(self.layout, region, bool(d.motion.until))
+            if key in self.pending or len(layer.lines) < ROW_THRESHOLD:
+                continue
+            if row_region is None:
+                row_region = self.prefetched_rows(
+                    v.visible_region() if painted else region
+                )
+            if layer.fit_spacers(
+                self.layout, row_region, bool(d.motion.until) or v.is_read_only()
+            ):
+                self.row_windows.append(layer)
         self.last_painted = painted
         if not self.pending:
             self.outputs.collect()
@@ -353,6 +395,19 @@ class Renderer:
             self.remember_anchor(first, v.viewport_position())
         else:
             self.resize_anchor = None
+
+    def prefetched_rows(self, region, guard=False):
+        # Use buffer rows across cell boundaries, so the next cell's
+        # first lines are ready even when its header is just out of view.
+        v = self.view
+        pad = (
+            16
+            if self.doc.motion.until or guard
+            else max(32, self.viewport_height // self.layout.height)
+        )
+        first = max(0, v.rowcol(region.begin())[0] - pad)
+        last = v.rowcol(region.end())[0] + pad
+        return R(v.text_point(first, 0), v.text_point(last, 0))
 
     def remember_anchor(self, first, position):
         if position[1] > 0:

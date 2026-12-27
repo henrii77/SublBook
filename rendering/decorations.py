@@ -9,6 +9,9 @@ from .layout import INLINE, wrap_position
 
 R = sublime.Region
 
+# Only omit decoration on rows whose native line count cannot change.
+ROW_THRESHOLD = 96
+
 
 def rect(width, height, color):
     return solid_image(width, height, color) if width > 0 else ""
@@ -30,8 +33,12 @@ class Decorations:
         self.continuations = self.wrap + ".left"
         # Row -> [last caret x, first width that may change the break).
         self.wrap_ranges = {}
+        # Paired border and continuation ids for each logical source row.
+        self.wrap_ids = {}
+        self.previous_source = None
         self.base = []
         self.geometry = None
+        self.guide = None
         self.breaks = {}
         self.extra = 0
 
@@ -40,11 +47,19 @@ class Decorations:
         # underlying lines or their styling might have changed.
         state = (start, end, source, spacer, revision)
         if self.line_state != state:
+            self.previous_source = None
+            if self.wrap_ranges and self.line_state and self.line_state[3] == spacer:
+                self.previous_source = (
+                    self.line_state,
+                    self.lines,
+                    self.annotation_state,
+                )
             self.line_state = state
             self.lines = self.view.lines(R(start, end + 1)) if spacer else []
             self.mount(range(len(self.lines)))
             self.annotation_state = self.unwrapped = None
-            self.wrap_ranges.clear()
+            if not self.previous_source:
+                self.wrap_ranges.clear()
         return self.lines
 
     def mount(self, rows):
@@ -57,23 +72,28 @@ class Decorations:
             ]
         )
 
-    def fit_spacers(self, layout, region, moving):
-        # Sublime relays out every inline phantom on a width change. Only
-        # remove spacers where the measured text still fits on one row.
-        if len(self.lines) < 128:
-            return
+    def row_range(self, region):
+        first = bisect_left(self.lines, region.begin(), key=lambda r: r.b)
+        last = bisect_right(self.lines, region.end(), key=lambda r: r.a)
+        return range(first, last)
+
+    def fit_spacers(self, layout, region, windowed):
+        """Limit decorations to prefetched rows only after measuring every line."""
         rows = range(len(self.lines))
         if (
-            moving
+            windowed
             and self.unwrapped is not None
             and self.unwrapped <= layout.right - layout.padding
             and self.geometry[0].metrics == layout.metrics
         ):
-            start = bisect_left(self.lines, region.begin(), key=lambda r: r.b)
-            end = bisect_right(self.lines, region.end(), key=lambda r: r.a)
-            rows = range(max(0, start - 32), min(len(self.lines), end + 32))
+            rows = self.row_range(region)
         if rows != self.mounted:
             self.mount(rows)
+        return len(rows) != len(self.lines)
+
+    def covers(self, region):
+        rows = self.row_range(region)
+        return not rows or (rows[0] in self.mounted and rows[-1] in self.mounted)
 
     def follows_width(self, layout):
         if not self.lines or self.unwrapped is None or layout.guide is None:
@@ -82,7 +102,7 @@ class Decorations:
         if (
             self.unwrapped > layout.right - layout.padding
             or previous.metrics != layout.metrics
-            or previous.guide != layout.guide
+            or not layout.fits_guide(self.guide)
         ):
             return False
         self.geometry = (layout, *self.geometry[1:])
@@ -91,6 +111,8 @@ class Decorations:
     def clear_continuations(self):
         self.view.erase_phantoms(self.continuations)
         self.wrap_ranges.clear()
+        self.wrap_ids.clear()
+        self.previous_source = None
 
     def dispose(self):
         self.clear_continuations()
@@ -116,6 +138,7 @@ class Decorations:
         previous = self.geometry
         self.geometry = geometry
         self.base = panels
+        self.guide = layout.guide
         # Keep the bottom extension across paints so the last panel doesn't
         # shrink and grow again on every pixel of a drag.
         if self.extra:
@@ -140,7 +163,8 @@ class Decorations:
             return
         state = (layout.metrics, stroke, color, background)
         if self.annotation_state != state:
-            self.wrap_ranges.clear()
+            if not self.previous_source or self.previous_source[2] != state:
+                self.wrap_ranges.clear()
             self.view.erase_regions(self.name + ".fold")
             self.annotate(layout, lines, stroke, color, background)
             self.annotation_state = state
@@ -156,25 +180,52 @@ class Decorations:
             return
         if len(self.mounted) != len(lines) and self.lines:
             self.mount(range(len(self.lines)))
-        self.view.erase_phantoms(self.wrap)
-        if self.wrap_ranges and moving and geometry[1:] == previous[1:]:
-            if self.reuse_continuations(layout, lines, stroke):
+
+        # A changed output, execution badge or viewport height doesn't
+        # move any source anchors. Leave the native decorations in place.
+        retained = set()
+        prior, self.previous_source = self.previous_source, None
+        if (
+            prior
+            and self.wrap_ranges
+            and previous[0] == layout
+            and previous[2:] == geometry[2:]
+        ):
+            retained = self.retain_after_edit(prior, lines, layout)
+        elif (
+            not prior
+            and self.wrap_ranges
+            and geometry == previous
+            and self.checked(lines, layout)
+        ):
+            return
+        elif not prior and self.wrap_ranges and moving and geometry[1:] == previous[1:]:
+            retained = self.reconcile(layout, lines, stroke)
+            if (
+                retained
+                and len(retained) == len(self.breaks)
+                and self.max_x <= layout.right - layout.padding
+            ):
                 return
+        if not retained:
             self.view.erase_phantoms(self.wrap)
-            self.breaks.clear()
-        self.clear_continuations()
-        if geometry != previous:
-            self.breaks.clear()
+            self.clear_continuations()
+            if geometry != previous or prior:
+                self.breaks.clear()
+        else:
+            self.breaks = {i: self.breaks[i] for i in retained}
         self.max_x = 0
-        wrapped = False
+        incomplete = False
+        wrapped = bool(retained)
         for row, line in enumerate(lines):
-            if line.empty():
+            if row in retained or line.empty():
                 continue
             cached = self.breaks.get(row) or None
             ids = []
             if cached is None and self.lines and line.size() > 2 * layout.columns:
-                breaks = self.token_wraps(line, layout, spacer, stroke)
+                breaks = self.token_wraps(line, layout, spacer, stroke, ids)
                 if breaks:
+                    self.wrap_ids[row] = ids
                     self.breaks[row] = breaks
                     x = layout.right - breaks[0][1]
                     self.wrap_ranges[row] = (x, x + int(layout.em))
@@ -197,17 +248,28 @@ class Decorations:
                 if complete and self.valid_wraps(line, breaks, layout):
                     if breaks:
                         self.breaks[row] = breaks
-                        if moving and len(breaks) == 1 and self.lines:
+                        self.wrap_ids[row] = ids
+                        if len(breaks) == 1 and self.lines:
                             self.measure_word(row, line, breaks[0], layout)
                     break
                 self.breaks.pop(row, None)
+                # A final incomplete line prevents selective reuse next frame.
+                if reserve == 2 * layout.em:
+                    incomplete = True
                 cached = None
                 if reserve < 2 * layout.em:
                     for phantom in ids:
                         self.view.erase_phantom_by_id(phantom)
                     ids.clear()
             wrapped |= bool(breaks)
-        self.unwrapped = None if wrapped or layout.inner < 2 * layout.em else self.max_x
+        if incomplete:
+            self.wrap_ranges.clear()
+            self.wrap_ids.clear()
+        self.unwrapped = (
+            None
+            if wrapped or incomplete or layout.inner < 2 * layout.em
+            else self.max_x
+        )
 
     def annotate(self, layout, lines, stroke, color, background):
         # Annotations track the right edge automatically on the last visual row.
@@ -277,24 +339,87 @@ class Decorations:
         ):
             self.wrap_ranges[row] = (x, x + int(distance * layout.em) - 1)
 
-    def reuse_continuations(self, layout, lines, stroke):
-        # Keep the left spacers only if all wrapped rows were measured
-        # fixed-width runs, and no other row now needs a wrap.
-        limit = layout.right - layout.padding
-        if len(self.breaks) != len(self.wrap_ranges) or self.max_x > limit:
-            return False
-        if any(not x <= limit < stop for x, stop in self.wrap_ranges.values()):
-            return False
-        for row, (x, _) in self.wrap_ranges.items():
-            gap = layout.right - x
-            start = lines[row].begin()
-            self.breaks[row] = [(offset, gap) for offset, _ in self.breaks[row]]
-            for offset, _ in self.breaks[row]:
-                self.right_edge(start + offset, gap, stroke)
-        return all(
+    def retain_after_edit(self, prior, lines, layout):
+        """Match unchanged wrapped lines by their native anchors after an edit."""
+        (origin, _, old_source, _, _), old_lines, _ = prior
+        start, _, source, _, _ = self.line_state
+        if len(self.wrap_ids) != len(self.breaks):
+            return set()
+        pids = [pid for ids in self.wrap_ids.values() for pid in ids]
+        positions = self.view.query_phantoms(pids)
+        if len(positions) != len(pids):
+            return set()
+        found = {}
+        anchors = iter(positions)
+        for old, ids in self.wrap_ids.items():
+            regions = [next(anchors) for _ in ids]
+            if old not in self.wrap_ranges or not regions:
+                continue
+            splits = self.breaks[old]
+            if len(regions) != 2 * len(splits):
+                continue
+            point = regions[0].a - splits[0][0]
+            row = bisect_left(lines, point, key=lambda line: line.a)
+            if row == len(lines) or lines[row].a != point or row in found:
+                continue
+            line, before = lines[row], old_lines[old]
+            if (
+                old_source[before.a - origin : before.b - origin]
+                != source[line.a - start : line.b - start]
+            ):
+                continue
+            if any(
+                reg.a != point + splits[j // 2][0] or reg.b != reg.a + j % 2
+                for j, reg in enumerate(regions)
+            ):
+                continue
+            if self.check_breaks(line, splits, self.wrap_ranges[old][0], layout):
+                found[row] = old
+        if found:
+            for old in self.wrap_ids.keys() - set(found.values()):
+                for pid in self.wrap_ids[old]:
+                    self.view.erase_phantom_by_id(pid)
+            self.wrap_ids = {row: self.wrap_ids[old] for row, old in found.items()}
+            self.wrap_ranges = {
+                row: self.wrap_ranges[old] for row, old in found.items()
+            }
+            self.breaks = {row: self.breaks[old] for row, old in found.items()}
+        return set(found)
+
+    def checked(self, lines, layout):
+        return len(self.wrap_ranges) == len(self.breaks) and all(
             self.check_breaks(lines[row], self.breaks[row], x, layout)
             for row, (x, _) in self.wrap_ranges.items()
         )
+
+    def reconcile(self, layout, lines, stroke):
+        """Retain the indentation of each independently verified source row."""
+        limit = layout.right - layout.padding
+        stable = {i for i, (x, stop) in self.wrap_ranges.items() if x <= limit < stop}
+        if not stable or len(self.wrap_ids) != len(self.breaks):
+            return set()
+        # All gaps change together on a width change. A single native
+        # erase for the right side avoids one round trip per visual row.
+        self.view.erase_phantoms(self.wrap)
+        for row in self.breaks.keys() - stable:
+            self.wrap_ranges.pop(row, None)
+            ids = self.wrap_ids.pop(row)
+            for pid in ids[1::2]:
+                self.view.erase_phantom_by_id(pid)
+        for row in stable:
+            x, _ = self.wrap_ranges[row]
+            gap = layout.right - x
+            start = lines[row].begin()
+            self.breaks[row] = [(offset, gap) for offset, _ in self.breaks[row]]
+            ids = self.wrap_ids[row]
+            for j, (offset, _) in enumerate(self.breaks[row]):
+                ids[2 * j] = self.right_edge(start + offset, gap, stroke)
+        for row in stable:
+            x, _ = self.wrap_ranges[row]
+            if not self.check_breaks(lines[row], self.breaks[row], x, layout):
+                self.breaks.clear()
+                return set()
+        return stable
 
     def check_breaks(self, line, breaks, x, layout):
         point = line.begin()
@@ -317,7 +442,7 @@ class Decorations:
                 return False
         return True
 
-    def token_wraps(self, line, layout, spacer, stroke):
+    def token_wraps(self, line, layout, spacer, stroke, ids=None):
         """Try a single batch for long runs of fixed-width text.
 
         Read the first actual break from the editor. Only predict inside one
@@ -346,13 +471,15 @@ class Decorations:
         if not layout.padding <= gap < layout.padding + layout.em + 1:
             return
         breaks = [(offset, gap) for offset in range(step, line.size(), step)]
-        ids = []
+        if ids is None:
+            ids = []
         for offset, gap in breaks:
             self.place_wrap(start + offset, gap, spacer, stroke, ids)
         if self.check_breaks(line, breaks, x, layout):
             return breaks
         for phantom in ids:
             v.erase_phantom_by_id(phantom)
+        ids.clear()
 
     def wrap_rows(self, line, layout, spacer, stroke, ids, reserve):
         v = self.view

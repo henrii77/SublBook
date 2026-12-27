@@ -68,6 +68,7 @@ class Frames(unittest.TestCase):
     def test_only_measured_lines_can_follow_native_width(self):
         layer, g = self.layer, self.g
         layer.geometry = (g, "source")
+        layer.guide = g.guide
         layer.lines = [Region(1, 3)]
         smaller = replace(g, width=944)
         self.assertFalse(layer.follows_width(smaller))
@@ -86,9 +87,9 @@ class Frames(unittest.TestCase):
         layer.geometry = (g, "x")
         layer.unwrapped = 300
         layer.fit_spacers(g, Region(600, 660), True)
-        self.assertEqual(layer.mounted, range(168, 253))
+        self.assertEqual(layer.mounted, range(200, 221))
         layer.fit_spacers(g, Region(0, 60), True)
-        self.assertEqual(layer.mounted, range(53))
+        self.assertEqual(layer.mounted, range(21))
         layer.fit_spacers(replace(g, width=250), Region(0, 60), True)
         self.assertEqual(layer.mounted, range(500))
         layer.fit_spacers(g, Region(600, 660), True)
@@ -98,6 +99,108 @@ class Frames(unittest.TestCase):
         self.view.lines.assert_called_once()
         layer.source_lines(1, 1500, "x", "spacer", 1)
         self.assertIsNone(layer.unwrapped)
+
+    def test_header_reuse_is_bounded_by_the_original_native_guide(self):
+        layer, g = self.layer, self.g
+        layer.geometry = (g, "source")
+        layer.guide = g.guide
+        layer.lines = [Region(1, 3)]
+        layer.unwrapped = 100
+        self.assertTrue(layer.follows_width(replace(g, width=1000)))
+        self.assertTrue(layer.follows_width(replace(g, width=1020)))
+        self.assertFalse(layer.follows_width(replace(g, width=1100)))
+
+    def test_prefetch_includes_rows_across_cell_boundaries(self):
+        view = self.view
+        view.rowcol.side_effect = lambda p: (p // 10, 0)
+        view.text_point.side_effect = lambda r, c: r * 10 + c
+        d = SimpleNamespace(view=view, motion=SimpleNamespace(until=0), session=Mock())
+        r = Renderer(d)
+        r.layout = self.g
+        r.viewport_height = 880
+        region = Region(100, 500)
+        padded = r.prefetched_rows(region)
+        self.assertEqual((padded.a, padded.b), (0, 900))
+        d.motion.until = 1
+        self.assertEqual(r.prefetched_rows(region).b, 660)
+
+    def test_navigation_keeps_a_row_window_and_editing_restores_it(self):
+        layer, g = self.layer, self.g
+        self.view.lines.return_value = [Region(3 * i, 3 * i + 2) for i in range(500)]
+        layer.source_lines(0, 1499, "x", "spacer", 0)
+        layer.geometry = (g, "x")
+        layer.unwrapped = 300
+        region = Region(600, 660)
+        self.assertTrue(layer.fit_spacers(g, region, True))
+        self.assertEqual(layer.mounted, range(200, 221))
+        self.assertTrue(layer.covers(Region(603, 650)))
+        self.assertFalse(layer.covers(Region(690, 750)))
+        self.assertFalse(layer.fit_spacers(g, region, False))
+        self.assertEqual(layer.mounted, range(500))
+        self.assertTrue(layer.fit_spacers(g, Region(1501, 1600), True))
+        self.assertFalse(layer.mounted)
+        self.assertFalse(layer.covers(region))
+        layer.unwrapped = None
+        self.assertFalse(layer.fit_spacers(g, region, True))
+        self.assertEqual(layer.mounted, range(500))
+
+    def test_reconcile_preserves_only_unchanged_continuations(self):
+        view, layer, g = self.view, self.layer, self.g
+        layer.wrap_ranges = {0: (900, 910), 1: (890, 900)}
+        layer.breaks = {0: [(85, 21)], 1: [(84, 31)]}
+        layer.wrap_ids = {0: [1, 2], 1: [3, 4]}
+        layer.check_breaks = Mock(return_value=True)
+        view.add_phantom.return_value = 5
+        self.assertEqual(
+            layer.reconcile(g, [Region(0, 100), Region(101, 205)], "edge"), {0}
+        )
+        self.assertEqual(layer.wrap_ids, {0: [5, 2]})
+        view.erase_phantom_by_id.assert_called_once_with(4)
+        view.erase_phantoms.assert_called_once_with(layer.wrap)
+
+    def test_edit_tracks_both_anchors_and_rejects_a_changed_line(self):
+        layer, view = self.layer, self.view
+        source = "a" * 100 + "\n" + "b" * 100
+        old = ((0, 201, source, "spacer", 0), [Region(0, 100), Region(101, 201)], None)
+        layer.line_state = (0, 203, "a" * 99 + "z\nX\n" + "b" * 100, "spacer", 1)
+        layer.wrap_ids = {0: [11, 12], 1: [13, 14]}
+        layer.wrap_ranges = {0: (900, 910), 1: (900, 910)}
+        layer.breaks = {0: [(85, 20)], 1: [(85, 20)]}
+        layer.check_breaks = Mock(return_value=True)
+        view.query_phantoms.return_value = [
+            Region(85),
+            Region(85, 86),
+            Region(188),
+            Region(188, 189),
+        ]
+        new = [Region(0, 100), Region(101), Region(103, 203)]
+        self.assertEqual(layer.retain_after_edit(old, new, self.g), {2})
+        self.assertEqual(layer.wrap_ids, {2: [13, 14]})
+        self.assertEqual(
+            [c.args[0] for c in view.erase_phantom_by_id.call_args_list], [11, 12]
+        )
+
+    def test_edit_requires_both_native_anchors_and_valid_glyph_positions(self):
+        layer, view = self.layer, self.view
+        source = "x" * 100
+        old = ((0, 100, source, "spacer", 0), [Region(0, 100)], None)
+        layer.line_state = (2, 102, source, "spacer", 1)
+        layer.wrap_ids = {0: [11, 12]}
+        layer.wrap_ranges = {0: (900, 910)}
+        layer.breaks = {0: [(85, 20)]}
+        layer.check_breaks = Mock(return_value=False)
+        for regions in (
+            [],
+            [Region(-1), Region(87, 88)],
+            [Region(87), Region(87, 87)],
+            [Region(87), Region(88, 89)],
+            [Region(87), Region(87, 88)],
+        ):
+            with self.subTest(regions=regions):
+                view.query_phantoms.return_value = regions
+                self.assertFalse(layer.retain_after_edit(old, [Region(2, 102)], self.g))
+        layer.check_breaks.assert_called_once()
+        view.erase_phantom_by_id.assert_not_called()
 
     def test_predicted_wraps_are_verified_and_removed_on_mismatch(self):
         view = self.view
@@ -184,7 +287,7 @@ class Frames(unittest.TestCase):
         view.erase_phantoms.assert_any_call(layer.continuations)
         self.assertFalse(layer.wrap_ranges)
 
-    def test_reuse_stops_at_next_word_or_when_another_row_no_longer_fits(self):
+    def test_reuse_stops_at_next_word_but_allows_other_rows_to_reflow(self):
         layer = self.layer
         g = replace(self.g, em=10)
         source = "x" * 82 + " word tail"
@@ -199,15 +302,18 @@ class Frames(unittest.TestCase):
         layer.breaks = {0: [(83, 45)]}
         layer.measure_word(0, line, layer.breaks[0][0], g)
 
+        layer.wrap_ids[0] = [1, 2]
+
         def reuse(width):
-            return layer.reuse_continuations(replace(g, width=width), [line], "edge")
+            return layer.reconcile(replace(g, width=width), [line], "edge")
 
         self.assertTrue(reuse(944))
         self.assertFalse(reuse(915))  # the space no longer fits
         self.assertFalse(reuse(956))  # the next word fits
+        # A second, newly wrapping line is measured independently.
         layer.max_x = 905
-        self.assertFalse(reuse(945))
-        self.view.add_phantom.assert_called_once()
+        self.assertEqual(reuse(945), {0})
+        self.assertEqual(self.view.add_phantom.call_count, 2)
         layer.wrap_ranges.clear()
         for suffix in ("word\ttail", "word 界"):
             self.view.substr.return_value = source[:83] + suffix
@@ -229,8 +335,8 @@ class Frames(unittest.TestCase):
         r.paint = Mock()
         r.index.previous = {"a": Mock(preview=False), "b": Mock(preview=True)}
         r.cells = {
-            "a": Mock(geometry=(self.g,)),
-            "b": Mock(geometry=(replace(self.g, width=944),)),
+            "a": Mock(geometry=(self.g,), lines=[]),
+            "b": Mock(geometry=(replace(self.g, width=944),), lines=[]),
         }
         r.cells["b"].follows_width.return_value = False
         self.view.visible_region.return_value = Region(0, 22)
@@ -247,6 +353,34 @@ class Frames(unittest.TestCase):
         r.drain()
         self.assertEqual(r.last_painted, {"b"})
         self.assertFalse(r.pending)
+
+    def test_reflow_paints_newly_exposed_cells_before_returning(self):
+        parts = [("a", 0, 2, 20), ("b", 22, 24, 40), ("c", 42, 44, 60)]
+        doc = SimpleNamespace(
+            view=self.view,
+            motion=SimpleNamespace(until=10),
+            session=Mock(),
+            model=SimpleNamespace(parts=parts),
+        )
+        renderer = Renderer(doc)
+        renderer.layout = self.g
+        renderer.viewport_height = 600
+        renderer.gutter = False
+        renderer.index.previous = {k: Mock(preview=False) for k, *_ in parts}
+        renderer.paint = Mock()
+        for key, *_ in parts:
+            layer = Mock(geometry=(replace(self.g, width=951),), lines=[])
+            layer.follows_width.return_value = False
+            layer.breaks = {0: [(3, 21)]}
+            renderer.cells[key] = layer
+        self.view.visible_region.return_value = Region(0, 14)
+        self.view.viewport_position.return_value = (0, 0)
+        # Cell A shrinks. Cell B becomes partially visible, C is still clipped.
+        self.view.text_to_layout.side_effect = lambda p: (0, 570 if p == 22 else 600)
+        renderer.drain()
+        self.assertEqual(renderer.last_painted, {"a", "b"})
+        self.assertEqual(renderer.outputs.visible, {"a", "b"})
+        self.assertEqual(renderer.paint.call_count, 2)
 
     def test_viewport_rechecks_visible_rows_during_animated_scroll(self):
         parts = [(str(i), i * 100, i * 100 + 2, i * 100 + 98) for i in range(100)]

@@ -9,6 +9,7 @@ INLINE = 5
 CANVAS_OVERLAP = INLINE + 1
 # Cover newly exposed pixels between a native resize and the next draw.
 CANVAS_BLEED = 64
+GUIDE_LENGTH = 192
 
 
 def pixels(value, default):
@@ -70,6 +71,12 @@ class Layout:
         if width < 128 or self.margin < abs(ceil(self.em) - INLINE):
             return None
         return width // 64 * 64 - 32
+
+    def fits_guide(self, base):
+        # Keep 16 px on both sides to absorb progress before the next
+        # callback. Use the actual panel base, not the previous viewport.
+        width = self.total + INLINE - ceil(self.em)
+        return base is not None and 16 <= width - base <= GUIDE_LENGTH - 16
 
     @property
     def guide_margin(self):

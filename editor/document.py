@@ -539,6 +539,8 @@ def refresh_layout(token):
             continue
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
         delay = min(delay, d.motion.interval(now))
+        if d.renderer.row_windows:
+            delay = min(delay, FRAME_MS)
         if changed or settled or (not d.invalid and d.renderer.scrolled(now)):
             d.draw()
         elif d.renderer.pending and not d.redraw and not d.invalid and not d.motion.until:
