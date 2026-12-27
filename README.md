@@ -141,7 +141,9 @@ Cells share variables until you restart, switch or shut down the kernel. Closing
 
 Use **Preferences: SublBook Settings** to adjust the layout. The defaults leave 24 px above the first cell (`notebook_top_padding`), 24 px on each side (`cell_margin`) and 16 px inside cells (`cell_padding`). Set `active_cell_indicator` to `"none"` to hide the stripe. Use `cell_border` and `markdown_preview` to toggle borders and rendered Markdown independently.
 
-While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background. After 15 ms without a size change, SublBook redraws at the new width. A pause during a drag can trigger this too. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
+While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background.
+
+On macOS, when the active window changes size with the primary mouse button down, SublBook holds the layout through pauses and redraws on release. Other size changes use a short adaptive delay. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
 
 **SublBook: Rebuild View** recreates decorations while keeping the kernel running. Closing the notebook or reloading the plugin ends the session.
 
@@ -171,7 +173,9 @@ Open a notebook and choose **Set Up** if prompted. Save open notebooks before re
 
 ### Rendering and resize behavior
 
-SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. During a deferred resize it fixes the native wrap column, pins visible cell edges and checks for further changes after 8 ms and again at the 15 ms deadline. Sublime controls the actual timing.
+SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. During a deferred resize it fixes the native wrap column and pins visible cell edges. Sublime controls the actual timing.
+
+The resize monitor checks the macOS primary button only after a viewport change and during a detected drag. It checks for release every 4 ms and requests a redraw on that pass. The button state is system-wide, so an unrelated click during a size change can also trigger a hold. For keyboard resizing, animations and systems without a button signal, an isolated change waits 15 ms. Repeated changes up to 50 ms apart use twice the latest interval, limited to 15–50 ms.
 
 Notebooks above 64 cells keep the visible cells and eight neighbors on either side mounted. With live resizing enabled, SublBook targets 3 ms checks and narrows this to two neighbors on each side during the drag. Frames follow the viewport while measured text fits. Wrapped lines reuse native anchors when their source and measured positions still match. Live resizing waits for 140 ms at a stable width before the full refresh. In both modes, offscreen batches target 6 ms. A single expensive cell can exceed this budget.
 

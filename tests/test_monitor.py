@@ -17,6 +17,7 @@ with patch.dict(
     from monitor_test_package.editor import document
     from monitor_test_package.rendering.frames import (
         ACTIVE_MS,
+        DRAG_MS,
         FRAME_MS,
         IDLE_MS,
         PROBE_MS,
@@ -39,8 +40,10 @@ class Monitor(unittest.TestCase):
             document,
             monotonic=lambda: self.now,
             sublime=SimpleNamespace(
-                set_timeout=lambda f, ms: self.pending.append((f, ms))
+                set_timeout=lambda f, ms: self.pending.append((f, ms)),
+                active_window=Mock(),
             ),
+            primary_button_down=Mock(return_value=False),
             BOOKS={},
             _monitor=0,
             check_style=Mock(),
@@ -50,6 +53,7 @@ class Monitor(unittest.TestCase):
         patches.start()
         self.addCleanup(patches.stop)
         self.doc = self.add_view(1)
+        document.sublime.active_window.return_value = self.doc.view.window()
         document.start_monitor()
 
     def add_view(self, key):
@@ -101,7 +105,78 @@ class Monitor(unittest.TestCase):
         self.tick(PROBE_MS)
         return settings
 
-    def test_drag_preserves_width_then_draws_once_at_latest_size(self):
+    def test_button_holds_through_pause_and_releases_on_final_size(self):
+        settings = self.deferred_view()
+        initial = settings.copy()
+        doc = self.doc
+        document.primary_button_down.assert_not_called()
+        document.primary_button_down.return_value = True
+        doc.view.viewport_extent.return_value = (810, 600)
+        self.tick(PROBE_MS)
+        held = doc.motion.held
+        self.assertTrue(doc.motion.dragging)
+        self.now += 1
+        self.tick(DRAG_MS)
+        self.assertIs(doc.motion.held, held)
+        doc.redraw = True
+        document.Notebook.draw_scheduled(doc)
+        doc.draw.assert_not_called()
+        document.primary_button_down.return_value = False
+        doc.view.viewport_extent.return_value = (770, 600)
+        self.tick(DRAG_MS)
+        doc.draw.assert_called_once()
+        self.assertEqual(doc.motion.size, (770, 600))
+        self.assertEqual(settings, initial)
+        self.assertFalse(doc.motion.dragging)
+        self.assertFalse(doc.motion.until)
+        self.assertFalse(doc.redraw)
+        document.primary_button_down.reset_mock()
+        self.tick(PROBE_MS)
+        document.primary_button_down.assert_not_called()
+        doc.draw.assert_called_once()
+
+    def test_mouse_up_with_unchanged_size_draws_immediately(self):
+        self.deferred_view()
+        document.primary_button_down.side_effect = [True, False]
+        self.doc.view.viewport_extent.return_value = (800, 680)
+        self.tick(PROBE_MS)
+        self.tick(DRAG_MS)
+        self.doc.draw.assert_called_once()
+        self.assertFalse(self.doc.motion.dragging)
+
+    def test_button_state_shared_across_views_and_scoped_to_active_window(self):
+        self.deferred_view()
+        other = self.add_view(2)
+        other.renderer.cells = {}
+        other.renderer.view = other.view
+        other.renderer.layout = self.doc.renderer.layout
+        other.view.settings.return_value = ViewSettings()
+        document.primary_button_down.return_value = True
+        for doc in (self.doc, other):
+            doc.view.viewport_extent.return_value = (720, 600)
+        self.tick(PROBE_MS)
+        document.primary_button_down.assert_called_once()
+        self.assertTrue(self.doc.motion.dragging)
+        self.assertFalse(other.motion.dragging)
+        document.sublime.active_window.return_value = other.view.window()
+        self.tick(DRAG_MS)
+        self.doc.draw.assert_called_once()
+        self.assertFalse(other.motion.dragging)
+
+    def test_edit_during_drag_cancels_release_polling(self):
+        settings = self.deferred_view()
+        initial = settings.copy()
+        document.primary_button_down.return_value = True
+        self.doc.view.viewport_extent.return_value = (750, 600)
+        self.tick(PROBE_MS)
+        self.doc.draw()
+        self.tick(DRAG_MS)
+        self.assertFalse(self.doc.motion.dragging)
+        self.assertEqual(settings, initial)
+        self.doc.draw.assert_called_once()
+        document.primary_button_down.assert_called_once()
+
+    def test_timed_resize_preserves_width_then_draws_once_at_latest_size(self):
         settings = self.deferred_view()
         initial = settings.copy()
         doc = self.doc
@@ -117,13 +192,12 @@ class Monitor(unittest.TestCase):
             doc.view.viewport_extent.return_value = size
             self.tick(PROBE_MS)
             self.assertIs(doc.motion.held, held)
-        self.assertAlmostEqual(doc.motion.until - self.now, 0.015)
-        # Check the final 7 ms separately instead of waiting another 8 ms.
+        self.assertAlmostEqual(doc.motion.until - self.now, 0.016)
         self.tick(PROBE_MS)
         doc.draw.assert_not_called()
         doc.renderer.drain.assert_not_called()
         self.assertEqual(doc.motion.size, (880, 660))
-        self.tick(7)
+        self.tick(PROBE_MS)
         self.assertIsNone(doc.motion.held)
         self.assertEqual(settings, initial)
         doc.renderer.scrolled.return_value = False
@@ -195,11 +269,14 @@ class Monitor(unittest.TestCase):
         settings["wrap_width"] = 72
         initial = settings.copy()
         view = self.doc.view
+        document.primary_button_down.return_value = True
         view.viewport_extent.return_value = (710, 680)
         self.tick(PROBE_MS)
         self.assertEqual(settings["wrap_width"], 72)
         view.window().active_view_in_group.return_value = None
-        self.tick(PROBE_MS)
+        self.tick(DRAG_MS)
+        self.assertFalse(self.doc.motion.dragging)
+        document.primary_button_down.assert_called_once()
         self.assertEqual(settings, initial)
         self.doc.draw.assert_not_called()
         view.window().active_view_in_group.return_value = view
@@ -224,6 +301,7 @@ class Monitor(unittest.TestCase):
         self.tick(PROBE_MS)
         other.view.viewport_extent.return_value = (890, 680)
         self.tick(PROBE_MS)
+        document.primary_button_down.assert_not_called()
         self.doc.draw.assert_not_called()
         other.draw.assert_called_once()
         self.assertEqual(other.motion.size, (890, 680))

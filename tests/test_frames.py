@@ -13,6 +13,13 @@ from rendering.frames import (
 
 
 class Resize(unittest.TestCase):
+    def test_timed_resize_adapts_to_cadence_and_resets_after_a_pause(self):
+        motion = Motion()
+        for now, pause in ((1.0, 0.015), (1.016, 0.032), (1.050, 0.050), (2.0, 0.015)):
+            with self.subTest(now=now):
+                self.assertFalse(motion.defer(now, False))
+                self.assertAlmostEqual(motion.until - now, pause)
+
     def test_settle_once_after_latest_size(self):
         motion = Motion()
         self.assertEqual(motion.sample((900, 600), 1), (False, False))

@@ -15,7 +15,7 @@ from ..core.recovery import Draft
 from ..core.runtime import BOOKS, COMMAND, RECOVERY, pref
 from ..kernel.protocol import Worker
 from ..kernel.session import Session
-from ..rendering.frames import ACTIVE_MS, DEFER_SETTLE, FRAME_MS, IDLE_MS, PROBE_MS, Motion
+from ..rendering.frames import ACTIVE_MS, FRAME_MS, IDLE_MS, PROBE_MS, Motion
 from ..rendering.hold import HeldFrame
 from ..rendering.layout import INLINE
 from ..rendering.markdown_preview import render_markdown
@@ -23,6 +23,7 @@ from ..rendering.renderer import Renderer
 from ..rendering.theme import refresh_scheme, scheme_key
 from . import projection, selection
 from .keyboard import sync_keyboard
+from .pointer import primary_button_down
 
 R = sublime.Region
 
@@ -186,7 +187,13 @@ class Notebook:
     def schedule(self):
         if not self.redraw:
             self.redraw = True
-            sublime.set_timeout(lambda: self.draw() if self.redraw else None, FRAME_MS)
+            sublime.set_timeout(self.draw_scheduled, FRAME_MS)
+
+    def draw_scheduled(self):
+        # Preview completions and kernel updates can share the release draw.
+        # Text commands and immediate edits still call draw() directly.
+        if self.redraw and not self.motion.dragging:
+            self.draw()
 
     def edit_markdown(self, key):
         if key not in self.markdown_previews:
@@ -559,6 +566,7 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
                 return
 
     visible = []
+    button_window = None
     delay = IDLE_MS
     for d in list(BOOKS.values()):
         v = d.view
@@ -574,11 +582,19 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
             continue
         visible.append(d)
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
-        if changed and d.renderer.layout and not d.invalid:
-            if d.motion.held is None and pref("defer_resize", True):
+        if d.motion.dragging or (
+            changed
+            and d.renderer.layout
+            and not d.invalid
+            and (d.motion.held is not None or pref("defer_resize", True))
+        ):
+            # The button is session-wide. Query once per pass, only for
+            # deferred resizes, and associate it with the active window.
+            if button_window is None:
+                button_window = primary_button_down() and sublime.active_window()
+            if d.motion.held is None:
                 d.motion.held = HeldFrame(d.renderer)
-            if d.motion.held is not None:
-                d.motion.until = now + DEFER_SETTLE
+            settled = d.motion.defer(now, window == button_window and not d.invalid)
         delay = min(delay, d.motion.interval(now))
         if d.motion.held is not None and not settled:
             # Native wrapping and the mounted decorations stay at their

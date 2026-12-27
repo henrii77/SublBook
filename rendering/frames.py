@@ -9,10 +9,12 @@ PREFETCH = 8
 FRAME_MS = 16
 RESIZE_MS = 3
 PROBE_MS = 8
+DRAG_MS = 4
 ACTIVE_MS = 32
 IDLE_MS = 64
 SETTLE = 0.14
 DEFER_SETTLE = 0.015
+MAX_DEFER_SETTLE = 0.050
 BUDGET = 0.006
 
 
@@ -22,14 +24,43 @@ class Motion:
         self.until = 0
         self.active_until = 0
         self.held = None
+        self.dragging = False
+        self.last_change = None
 
     def release(self):
         if self.held is not None:
             held, self.held = self.held, None
+            self.dragging = False
             self.until = 0
             held.restore()
 
+    def defer(self, now, pressed):
+        """Called on a size change or while tracking a drag. True ends the hold."""
+        if pressed:
+            self.dragging = True
+            self.last_change = None
+            self.until = float("inf")
+            return False
+        if self.dragging:
+            # Mouse-up wins even when the final size arrives on this tick.
+            self.dragging = False
+            self.until = 0
+            return True
+
+        # Keep isolated changes fast. For a burst (e.g. maximize), wait
+        # through two observed intervals, even if the first hold expired.
+        pause = DEFER_SETTLE
+        if self.last_change is not None:
+            gap = now - self.last_change
+            if gap <= MAX_DEFER_SETTLE:
+                pause = min(MAX_DEFER_SETTLE, max(DEFER_SETTLE, 2 * gap))
+        self.last_change = now
+        self.until = now + pause
+        return False
+
     def interval(self, now):
+        if self.dragging:
+            return DRAG_MS
         if self.until:
             if self.held is not None:
                 # A deferred draw can be due before the next regular probe.
