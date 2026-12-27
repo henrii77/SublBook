@@ -111,7 +111,7 @@ SublBook currently runs **Python only**. Press `Ctrl+Enter` on a Markdown cell t
 
 Markdown previews wrap long web addresses while preserving the link destination. Pipe tables with a header and separator row use the same grid as DataFrame outputs. Use the arrows above a table to page through columns or move between groups of 25 rows. Editing the cell reveals the original Markdown.
 
-For Python hover information, definitions and references, install Sublime’s **LSP** package and make `pyrefly lsp` available on your PATH. You can also set `command` in `Packages/User/SublBook.sublime-settings` to point to your Pyrefly executable. Pyrefly analyzes code cells in notebook order. When the language server starts, SublBook passes the selected Python interpreter or falls back to its bundled Python if installed. An explicit `settings.python.pythonPath` in SublBook’s LSP configuration takes precedence. If you switch kernels, restart the SublBook language server to pick up the change.
+For Python hover information, definitions and references, install Sublime’s **LSP** package and make `pyrefly lsp` available on your PATH. You can also set `command` in `Packages/User/SublBook.sublime-settings` to point to your Pyrefly executable. Pyrefly analyzes code cells in notebook order. When the language server starts, SublBook passes the selected Python interpreter or falls back to its bundled Python if installed. An explicit `settings.python.pythonPath` in SublBook’s LSP configuration takes precedence. Selecting a different Python interpreter automatically restarts the SublBook language server so Pyrefly can resolve imports in the new environment.
 
 ## Kernel
 

@@ -239,7 +239,12 @@ class Notebook:
                 "Switch",
             ):
                 return
+        previous_exe = (self.session.choice or {}).get("exe")
         self.session.choice = choice
+        # Pyrefly reads the interpreter at startup. Restart only the notebook
+        # server, after publishing the new choice and before any queued run.
+        if previous_exe != choice.get("exe") and self.view.settings().get("lsp_active"):
+            self.view.run_command("lsp_restart_server", {"config_name": "SublBook"})
         after = self.session.pending
         self.session.pending = None
         if after:
