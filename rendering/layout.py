@@ -9,6 +9,8 @@ INLINE = 5
 CANVAS_OVERLAP = INLINE + 1
 # Cover newly exposed pixels between a native resize and the next draw.
 CANVAS_BLEED = 64
+# During a deferred drag, the canvas can grow by an entire display.
+HELD_BLEED = 16384
 GUIDE_LENGTH = 192
 
 
@@ -133,14 +135,24 @@ class Layout:
 
     @property
     def ruler(self):
+        return self.canvas_ruler(CANVAS_BLEED)
+
+    def canvas_ruler(self, bleed):
         if not self.margin:
             return []
         # Start two pixels under the frame to absorb Sublime's ruler
         # rounding. The border is drawn on top. The scrollbar clips the
         # far side, even while the viewport grows between callbacks.
-        width = self.margin + CANVAS_BLEED
+        width = self.margin + bleed
         left = self.right + INLINE - 1
         return [[(left + width / 2) / self.em, "solid", width]]
+
+    @property
+    def held_columns(self):
+        # A fixed wrap column includes one more em and a pixel of caret
+        # space than automatic wrapping. Fractional columns keep both
+        # native breaks and elastic panels at the last painted width.
+        return max(1, (self.total + INLINE - self.em - 1) / self.em)
 
     def covered_ruler(self, previous):
         """Keep the ruler underneath the overlapping panel and annotation."""

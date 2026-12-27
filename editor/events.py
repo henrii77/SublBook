@@ -131,6 +131,9 @@ class SublBookEvents(sublime_plugin.EventListener):
 
     def on_text_command(self, v, command, args):
         doc = BOOKS.get(v.id())
+        if doc and doc.motion.held is not None and not doc.muting:
+            # Hit testing and edits need the current width immediately.
+            doc.draw()
         if (
             doc
             and not doc.invalid
@@ -251,6 +254,7 @@ class SublBookEvents(sublime_plugin.EventListener):
     def on_pre_close(self, v):
         doc = BOOKS.get(v.id())
         if doc:
+            doc.motion.release()
             doc.backup()
 
     def on_close(self, v):

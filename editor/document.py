@@ -15,7 +15,8 @@ from ..core.recovery import Draft
 from ..core.runtime import BOOKS, COMMAND, RECOVERY, pref
 from ..kernel.protocol import Worker
 from ..kernel.session import Session
-from ..rendering.frames import ACTIVE_MS, FRAME_MS, IDLE_MS, PROBE_MS, Motion
+from ..rendering.frames import ACTIVE_MS, DEFER_SETTLE, FRAME_MS, IDLE_MS, PROBE_MS, Motion
+from ..rendering.hold import HeldFrame
 from ..rendering.layout import INLINE
 from ..rendering.markdown_preview import render_markdown
 from ..rendering.renderer import Renderer
@@ -122,6 +123,12 @@ class Notebook:
     def draw(self):
         self.redraw = False
         if self.view.is_valid() and BOOKS.get(self.view.id()) is self:
+            if self.motion.held is not None:
+                self.motion.release()
+                # Releasing a fixed wrap column can remove Sublime's
+                # horizontal scrollbar. Count the recovered height as part
+                # of this draw, or the monitor starts another resize.
+                self.motion.size = tuple(map(int, self.view.viewport_extent()))
             # Respond quickly to the next drag after opening, scrolling or
             # editing. Return to the normal idle rate after a quiet second.
             self.motion.active_until = monotonic() + 1
@@ -560,10 +567,23 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
             continue
         group = window.get_view_index(v)[0]
         if group < 0 or window.active_view_in_group(group) != v:
+            if d.motion.held is not None:
+                d.motion.release()
+                # Refresh at the actual size the next time the tab is visible.
+                d.motion.until = now
             continue
         visible.append(d)
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
+        if changed and d.renderer.layout and not d.invalid:
+            if d.motion.held is None and pref("defer_resize", True):
+                d.motion.held = HeldFrame(d.renderer)
+            if d.motion.held is not None:
+                d.motion.until = now + DEFER_SETTLE
         delay = min(delay, d.motion.interval(now))
+        if d.motion.held is not None and not settled:
+            # Native wrapping and the mounted decorations stay at their
+            # previous width until the last size change has settled.
+            continue
         if d.renderer.row_windows:
             delay = min(delay, FRAME_MS)
         if changed or settled or (not d.invalid and d.renderer.scrolled(now)):

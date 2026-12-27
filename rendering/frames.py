@@ -12,6 +12,7 @@ PROBE_MS = 8
 ACTIVE_MS = 32
 IDLE_MS = 64
 SETTLE = 0.14
+DEFER_SETTLE = 0.09
 BUDGET = 0.006
 
 
@@ -20,10 +21,17 @@ class Motion:
         self.size = None
         self.until = 0
         self.active_until = 0
+        self.held = None
+
+    def release(self):
+        if self.held is not None:
+            held, self.held = self.held, None
+            self.until = 0
+            held.restore()
 
     def interval(self, now):
         if self.until:
-            return RESIZE_MS
+            return PROBE_MS if self.held is not None else RESIZE_MS
         return ACTIVE_MS if now < self.active_until else IDLE_MS
 
     def sample(self, size, now):

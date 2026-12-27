@@ -2,6 +2,7 @@
 
 Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
 Use mode="sweep" for 60 event-loop changes per workload without tracing.
+Use mode="deferred" to check a continuous drag and the final reflow.
 Use mode="onset" for isolated resizes after activity and after idle.
 Use mode="columns" to compare code positions on successive nearby widths.
 Isolation removes decorations only on disposable fixtures. Trace mode drives real
@@ -160,6 +161,8 @@ def cases(window, module, mode, scenarios, report):
                 bench["check_view"](window, doc)
                 if mode == "onset":
                     result = yield from onset(window, doc)
+                elif mode == "deferred":
+                    result = yield from deferred(window, doc)
                 elif mode == "isolate":
                     result = isolate(window, doc, group)
                 else:
@@ -187,7 +190,15 @@ def run(
     report=print,
     done=None,
 ):
-    if mode not in ("isolate", "trace", "sweep", "check", "columns", "onset"):
+    if mode not in (
+        "isolate",
+        "trace",
+        "sweep",
+        "check",
+        "columns",
+        "onset",
+        "deferred",
+    ):
         raise ValueError(mode)
     module = sys.modules[version + ".editor.document"]
     steps = cases(
@@ -202,6 +213,7 @@ def run(
             "trace": SCENARIOS,
             "check": SCENARIOS[:-1],
             "sweep": (*SCENARIOS, "code", "tall"),
+            "deferred": (*SCENARIOS, "code", "tall"),
         }[mode],
         report,
     )
@@ -216,6 +228,65 @@ def run(
         sublime.set_timeout(advance, delay)
 
     advance()
+
+
+def deferred(window, doc):
+    """Count redraws during a drag separately from post-drag preview updates."""
+    view, renderer = doc.view, doc.renderer
+    draw = doc.draw
+    frames = []
+
+    def observed():
+        draw()
+        frames.append(clock())
+
+    def native_state():
+        settings = view.settings()
+        return (
+            settings.get("wrap_width"),
+            settings.get("wrap_width_style"),
+            view.change_count(),
+            list(view.sel()),
+        )
+
+    original = native_state()
+    doc.draw = observed
+    try:
+        held = 0
+        for i in range(60):
+            bench["check_view"](window, doc)
+            # Narrow then widen, ending at a different size from the start.
+            fraction = 0.88 - (i + 1) * 0.01 if i < 30 else 0.58 + (i - 29) * 0.012
+            start = clock()
+            window.set_layout(bench["split"](fraction))
+            view.viewport_extent()
+            yield max(1, 16 - round((clock() - start) * 1000))
+            held += doc.motion.held is not None
+        during = len(frames)
+        yield 350
+        yield from bench["wait_for_layout"](doc)
+        bench["check_view"](window, doc)
+        if (
+            not held
+            or len(frames) == during
+            or doc.motion.held is not None
+            or renderer.layout != renderer.measure()
+            or renderer.viewport_height != int(view.viewport_extent()[1])
+            or any(
+                layer.geometry[0] != renderer.layout
+                for layer in renderer.cells.values()
+            )
+            or native_state() != original
+        ):
+            raise RuntimeError("Deferred resize failed to restore the notebook")
+        return {
+            "held_samples": held,
+            "draws_during": during,
+            "draws_after": len(frames) - during,
+            "first_redraw_ms": round((frames[during] - start) * 1000, 2),
+        }
+    finally:
+        doc.draw = draw
 
 
 def onset(window, doc):

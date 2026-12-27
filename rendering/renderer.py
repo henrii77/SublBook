@@ -75,6 +75,7 @@ class Renderer:
         )
 
     def clear(self):
+        self.doc.motion.release()
         for key, layer in self.cells.items():
             layer.dispose()
             self.outputs.forget(key)

@@ -141,6 +141,8 @@ Cells share variables until you restart, switch or shut down the kernel. Closing
 
 Use **Preferences: SublBook Settings** to adjust the layout. The defaults leave 24 px above the first cell (`notebook_top_padding`), 24 px on each side (`cell_margin`) and 16 px inside cells (`cell_padding`). Set `active_cell_indicator` to `"none"` to hide the stripe. Use `cell_border` and `markdown_preview` to toggle borders and rendered Markdown independently.
 
+While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background. After 90 ms without a size change, SublBook redraws at the new width. A pause during a drag can trigger this too. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
+
 **SublBook: Rebuild View** recreates decorations while keeping the kernel running. Closing the notebook or reloading the plugin ends the session.
 
 ## Development
@@ -169,9 +171,9 @@ Open a notebook and choose **Set Up** if prompted. Save open notebooks before re
 
 ### Rendering and resize behavior
 
-SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. During resize it targets 3 ms. Sublime controls the actual timing. Frames follow the viewport while measured text fits and the frame has room to expand. Wrapped lines reuse native anchors when their source and measured positions still match.
+SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. During a deferred resize it checks every 8 ms, fixes the native wrap column and pins visible cell edges until the viewport settles. Sublime controls the actual timing.
 
-Notebooks above 64 cells keep the visible cells and eight neighbors on either side mounted. During resize this narrows to two neighbors on either side. After 140 ms at a stable width, SublBook reflows rich outputs and refreshes offscreen cells in batches targeting 6 ms. A single expensive cell can exceed this budget.
+Notebooks above 64 cells keep the visible cells and eight neighbors on either side mounted. With live resizing enabled, SublBook targets 3 ms checks and narrows this to two neighbors on each side during the drag. Frames follow the viewport while measured text fits. Wrapped lines reuse native anchors when their source and measured positions still match. Live resizing waits for 140 ms at a stable width before the full refresh. In both modes, offscreen batches target 6 ms. A single expensive cell can exceed this budget.
 
 In tall cells of at least 96 lines, SublBook first checks that every line fits without wrapping. It can then keep line spacers near the viewport during cell navigation and resize. Editing at a stable width restores the full set of spacers. The right margin keeps the notebook canvas color throughout the drag.
 
@@ -181,7 +183,7 @@ A single edit inside a cell updates its source and shifts positions in blocks of
 
 ### Measuring performance
 
-- [tools/wrap_benchmark.py](tools/wrap_benchmark.py) measures wrapped code and text during resizing. The [first-response benchmark](docs/resize-latency.md) separates the wait for a redraw from the work to render it and reports the CPU cost. The [resize comparison](docs/resize-columns.md) covers the original renderer, main and the experimental branch. The [first wrapped-line experiment](docs/wrapped-resize.md) explains the cache and visual checks.
+- [tools/wrap_benchmark.py](tools/wrap_benchmark.py) measures wrapped code and text during resizing. Use `mode="deferred"` to count redraws during 60 split changes, time the first redraw after the last change and verify the final layout. Set `"defer_resize": false` in the benchmark package for live resize comparisons. The [first-response benchmark](docs/resize-latency.md) separates the wait for a redraw from the work to render it and reports the CPU cost. The [resize comparison](docs/resize-columns.md) covers the original renderer, main and the experimental branch. The [first wrapped-line experiment](docs/wrapped-resize.md) explains the cache and visual checks.
 - [tools/resize_benchmark.py](tools/resize_benchmark.py) changes an actual Sublime split width on the event loop. See the [native-first experiment](docs/native-first.md) and the [original resize report](docs/performance.md) for comparison data and limitations.
 - [tools/native_validation.py](tools/native_validation.py) checks cell positions, wrapped text, scrolling, native editing and spacer counts. It can also time edits next to wrapped lines.
 - [tools/benchmark.py](tools/benchmark.py) times nine simulated width changes in a 200-cell scratch notebook and checks the final geometry of mounted cells.

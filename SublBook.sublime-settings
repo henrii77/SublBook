@@ -4,6 +4,7 @@
     "notebook_top_padding": 24,
     "cell_padding": 16,
     "cell_border": true,
+    "defer_resize": true,
     "active_cell_indicator": "stripe",
     "markdown_preview": true,
     "open_ipynb": true,
