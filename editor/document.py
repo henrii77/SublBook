@@ -15,7 +15,7 @@ from ..core.recovery import Draft
 from ..core.runtime import BOOKS, COMMAND, RECOVERY, pref
 from ..kernel.protocol import Worker
 from ..kernel.session import Session
-from ..rendering.frames import FRAME_MS, IDLE_MS, Motion
+from ..rendering.frames import ACTIVE_MS, FRAME_MS, IDLE_MS, PROBE_MS, Motion
 from ..rendering.layout import INLINE
 from ..rendering.markdown_preview import render_markdown
 from ..rendering.renderer import Renderer
@@ -525,13 +525,33 @@ def start_monitor():
     # A quick close/reopen may leave a callback from the previous notebook.
     global _monitor
     _monitor += 1
-    sublime.set_timeout(lambda token=_monitor: refresh_layout(token), IDLE_MS)
+    sublime.set_timeout(lambda token=_monitor: refresh_layout(token), PROBE_MS)
 
 
-def refresh_layout(token):
-    if token != _monitor:
+def refresh_layout(token, watched=(), deadline=0, interval=0):
+    if token != _monitor or not BOOKS:
         return
     now = monotonic()
+    # Only read the last visible views' sizes between monitor passes.
+    # Leave changes for the full pass, which checks visibility again and
+    # starts the normal resize path on this same tick.
+    if watched and now < deadline:
+        for d in watched:
+            v = d.view
+            if BOOKS.get(v.id()) is not d or not v.is_valid():
+                break
+            if tuple(map(int, v.viewport_extent())) != d.motion.size:
+                break
+        else:
+            remaining = round(1000 * (deadline - now))
+            if remaining > 0:
+                sublime.set_timeout(
+                    lambda: refresh_layout(token, watched, deadline, interval),
+                    min(interval, remaining),
+                )
+                return
+
+    visible = []
     delay = IDLE_MS
     for d in list(BOOKS.values()):
         v = d.view
@@ -541,13 +561,16 @@ def refresh_layout(token):
         group = window.get_view_index(v)[0]
         if group < 0 or window.active_view_in_group(group) != v:
             continue
+        visible.append(d)
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
         delay = min(delay, d.motion.interval(now))
         if d.renderer.row_windows:
             delay = min(delay, FRAME_MS)
         if changed or settled or (not d.invalid and d.renderer.scrolled(now)):
             d.draw()
-        elif d.renderer.pending and not d.redraw and not d.invalid and not d.motion.until:
+        elif (
+            d.renderer.pending and not d.redraw and not d.invalid and not d.motion.until
+        ):
             d.renderer.drain()
         if now >= getattr(d, "next_check", 0) and not d.motion.until:
             d.next_check = now + 0.5
@@ -557,7 +580,19 @@ def refresh_layout(token):
             delay = min(delay, FRAME_MS)
     if BOOKS:
         elapsed = int((monotonic() - now) * 1000)
-        sublime.set_timeout(lambda: refresh_layout(token), max(1, delay - elapsed))
+        remaining = max(1, delay - elapsed)
+        # An idle window gets one extra size check halfway through its
+        # 64 ms interval. During a drag the normal monitor is already faster.
+        interval = (
+            PROBE_MS if any(now < d.motion.active_until for d in visible) else ACTIVE_MS
+        )
+        if visible and remaining > interval:
+            deadline = now + delay / 1000
+            sublime.set_timeout(
+                lambda: refresh_layout(token, visible, deadline, interval), interval
+            )
+        else:
+            sublime.set_timeout(lambda: refresh_layout(token), remaining)
 
 
 def check_style(d):

@@ -2,6 +2,7 @@
 
 Use runpy.run_path(... )["run"]("ZSublBookV2", mode="isolate") or mode="trace".
 Use mode="sweep" for 60 event-loop changes per workload without tracing.
+Use mode="onset" for isolated resizes after activity and after idle.
 Use mode="columns" to compare code positions on successive nearby widths.
 Isolation removes decorations only on disposable fixtures. Trace mode drives real
 split changes on the editor thread. Neither mode measures display presentation.
@@ -157,7 +158,9 @@ def cases(window, module, mode, scenarios, report):
                 yield 450
                 yield from bench["wait_for_layout"](doc)
                 bench["check_view"](window, doc)
-                if mode == "isolate":
+                if mode == "onset":
+                    result = yield from onset(window, doc)
+                elif mode == "isolate":
                     result = isolate(window, doc, group)
                 else:
                     result = yield from trace(window, doc)
@@ -184,7 +187,7 @@ def run(
     report=print,
     done=None,
 ):
-    if mode not in ("isolate", "trace", "sweep", "check", "columns"):
+    if mode not in ("isolate", "trace", "sweep", "check", "columns", "onset"):
         raise ValueError(mode)
     module = sys.modules[version + ".editor.document"]
     steps = cases(
@@ -195,6 +198,7 @@ def run(
         or {
             "isolate": ("wrap",),
             "columns": tuple(COLUMN_CASES),
+            "onset": ("code", "prose", "python", "wrap"),
             "trace": SCENARIOS,
             "check": SCENARIOS[:-1],
             "sweep": (*SCENARIOS, "code", "tall"),
@@ -212,6 +216,59 @@ def run(
         sublime.set_timeout(advance, delay)
 
     advance()
+
+
+def onset(window, doc):
+    """Isolate first responses, including the wait for the monitor."""
+    view, renderer = doc.view, doc.renderer
+    draw = doc.draw
+    frames = []
+    samples = []
+
+    def observe():
+        begin = clock()
+        draw()
+        width = int(view.viewport_extent()[0])
+        frames.append((begin, clock(), width, renderer.layout))
+
+    doc.draw = observe
+    try:
+        for i in range(20):
+            # Vary the phase relative to the editor's timer. Let the previous
+            # resize settle, then let the active interval expire every fifth time.
+            yield (1250 if i % 5 == 4 else 225) + (37 * i) % 80
+            yield from bench["wait_for_layout"](doc)
+            bench["check_view"](window, doc)
+            old_width = int(view.viewport_extent()[0])
+            active = doc.motion.active_until > clock()
+            frames.clear()
+            start = clock()
+            window.set_layout(bench["split"](0.877 if i % 2 == 0 else 0.88))
+            width = int(view.viewport_extent()[0])
+            ready = clock()
+            if old_width == width:
+                raise RuntimeError("Widen the test window to produce distinct widths")
+            while not frames:
+                if clock() - ready > 1 or not view.is_valid():
+                    raise RuntimeError("Missing first resize response")
+                yield 20
+            begin, end, actual, layout = frames[0]
+            if doc.invalid or actual != width or layout != renderer.measure():
+                raise RuntimeError("First draw did not match the requested size")
+            samples.append(
+                {
+                    "active": active,
+                    "width": width,
+                    "native_ms": 1000 * (ready - start),
+                    "callback_ms": 1000 * (begin - ready),
+                    "redraw_ms": 1000 * (end - begin),
+                    "total_ms": 1000 * (end - start),
+                }
+            )
+        yield from bench["wait_for_layout"](doc)
+    finally:
+        doc.draw = draw
+    return {"samples": samples}
 
 
 def trace(window, doc):
