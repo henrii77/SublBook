@@ -6,13 +6,10 @@ import sublime_plugin
 from ..core.runtime import BOOKS, COMMAND, COMPARISON, pref
 from ..kernel.environment import ensure
 from .document import open_book
+from .keyboard import vintage_editing
 from .selection import constrain_motion
 
 R = sublime.Region
-
-
-def vintage_editing(v):
-    return not v.settings().get("subl_book_command") and pref("keyboard") == "vintage"
 
 
 class SublBookEvents(sublime_plugin.EventListener):
@@ -120,10 +117,16 @@ class SublBookEvents(sublime_plugin.EventListener):
                 d.schedule()
 
     def on_post_text_command(self, v, command, args):
-        if v.id() in BOOKS:
-            BOOKS[v.id()].motion_cell = None
-        if command in ("unfold", "unfold_all", "fold") and v.id() in BOOKS:
-            BOOKS[v.id()].schedule()
+        doc = BOOKS.get(v.id())
+        if not doc:
+            return
+        doc.motion_cell = None
+        # Vintage calls show() after the nested motion has finished.
+        if getattr(doc, "motion_viewport", None) is not None:
+            v.set_viewport_position(doc.motion_viewport, False)
+            doc.motion_viewport = None
+        if command in ("unfold", "unfold_all", "fold"):
+            doc.schedule()
 
     def on_text_command(self, v, command, args):
         doc = BOOKS.get(v.id())
@@ -139,6 +142,8 @@ class SublBookEvents(sublime_plugin.EventListener):
             # Vintage runs nested commands before Sublime reports selection changes.
             # Keep repeat, direction and character arguments visible to Vintage.
             if command in ("set_motion", "set_action_motion", "set_action") and args:
+                if args.get("motion") == "vi_goto_line":
+                    doc.motion_viewport = v.viewport_position()
                 updated = dict(args)
                 if args.get("motion") and args["motion"] != COMMAND + "_vintage_motion":
                     updated["motion_args"] = dict(args.get("motion_args") or {}, inner=args["motion"])
@@ -195,7 +200,7 @@ class SublBookEvents(sublime_plugin.EventListener):
                 ):
                     return (COMMAND, {"action": "noop"})
         if doc and command == "exit_insert_mode" and not vintage_editing(v):
-            return (COMMAND + "_mode", {"nav": True})
+            return (COMMAND, {"action": "noop"})
         if doc and command in (
             "save",
             "save_as",

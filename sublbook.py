@@ -6,11 +6,12 @@ import os
 import sublime
 import sublime_plugin
 
-from .core.runtime import BOOKS, COMMAND, COMPARISON, RECOVERY, SETTING, pref
+from .core.runtime import BOOKS, COMPARISON, RECOVERY
 from .editor.document import open_book
 from .editor.events import SublBookEvents  # noqa: F401 - registered by Sublime
+from .editor.keyboard import sync_keyboard, vintage_editing, vintage_enabled
 from .editor.projection import apply_edit
-from .editor.selection import constrain_motion
+from .editor.selection import constrain_motion, goto_cell_line
 from .kernel.environment import ensure
 from .rendering.theme import apply_scheme
 
@@ -47,9 +48,12 @@ class SublBookCommand(sublime_plugin.TextCommand):
 class SublBookVintageMotionCommand(sublime_plugin.TextCommand):
     def run(self, edit, inner, **args):
         doc = BOOKS.get(self.view.id())
-        if not doc or doc.invalid:
+        if not doc or doc.invalid or not vintage_editing(self.view):
             return
         key = getattr(doc, "motion_cell", None) or doc.current()
+        if inner == "vi_goto_line":
+            goto_cell_line(doc, key, **args)
+            return
         vertical = inner == "move" and args.get("by") == "lines"
         previous = list(self.view.sel()) if vertical else None
         self.view.run_command(inner, args)
@@ -59,7 +63,7 @@ class SublBookVintageMotionCommand(sublime_plugin.TextCommand):
 class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
     def run(self, edit, **args):
         doc = BOOKS.get(self.view.id())
-        if doc and not doc.invalid:
+        if doc and not doc.invalid and vintage_editing(self.view):
             # Linewise operators expand again after the motion, adding the
             # newline that separates the last source line from cell padding.
             constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
@@ -116,16 +120,6 @@ class SublBookOpenCommand(sublime_plugin.WindowCommand):
             )
 
 
-class SublBookPresetCommand(sublime_plugin.WindowCommand):
-    def run(self, keyboard):
-        s = sublime.load_settings(SETTING)
-        s.set("keyboard", keyboard)
-        sublime.save_settings(SETTING)
-        for doc in BOOKS.values():
-            doc.view.run_command(COMMAND + "_mode", {"nav": True})
-        sublime.status_message("SublBook • " + keyboard.title() + " keys")
-
-
 class SublBookNoopCommand(sublime_plugin.WindowCommand):
     def run(self):
         pass
@@ -137,10 +131,11 @@ class SublBookModeCommand(sublime_plugin.TextCommand):
         doc = BOOKS.get(v.id())
         if not doc:
             return
-        vintage = pref("keyboard") == "vintage"
+        # Vintage initializes all existing views when it is enabled at runtime.
+        v.settings().set("vintage_start_in_command_mode", False)
         if nav and v.is_auto_complete_visible():
             v.run_command("hide_auto_complete")
-        if v.settings().get("command_mode"):
+        if v.settings().get("command_mode") and vintage_enabled():
             # A pending Vintage operator must not carry over to the next cell.
             v.run_command("vi_cancel_current_action")
         v.settings().set("command_mode", False)
@@ -151,13 +146,7 @@ class SublBookModeCommand(sublime_plugin.TextCommand):
             doc.edit_markdown(doc.current())
             doc.clear_marker()
         v.set_read_only(nav)
-        if vintage and not nav:
-            v.erase_status("subl_book.mode")
-            v.run_command("enter_insert_mode")
-        else:
-            v.run_command("unmark_undo_groups_for_gluing")
-            v.erase_status("mode")
-            v.set_status("subl_book.mode", "Cell navigation" if nav else "Editing cell")
+        sync_keyboard(doc, force=True)
         doc.schedule()
         if nav and not doc.invalid:
             if v.has_non_empty_selection_region():

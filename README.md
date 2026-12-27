@@ -50,12 +50,10 @@ Open **Tools → Command Palette** (`⌘⇧P` on macOS) and type `SublBook`. Not
 | Restart Kernel | Start a fresh session with no live variables. |
 | Shut Down Kernel | Stop the notebook’s kernel. |
 | Restart Helper | Restart SublBook’s background process if it stops responding. |
-| Use Jupyter Keys | Switch to the default notebook shortcuts. |
-| Use Vintage Keys | Switch to shortcuts for Vintage command mode. |
 
 ## Keybinds
 
-SublBook opens in **navigation mode** with the default Jupyter keys. A vertical stripe on the left marks the selected cell. Press `Enter` to edit its text and `Esc` to return to navigation.
+SublBook opens in **navigation mode** with Jupyter-style cell shortcuts. A vertical stripe on the left marks the selected cell. Press `Enter` to edit its text and `Esc` to return to navigation.
 
 The tables use macOS key names. `Option` is `Alt`. Press keys joined by `+` together and keys separated by spaces in sequence.
 
@@ -84,11 +82,11 @@ The tables use macOS key names. `Option` is `Alt`. Press keys joined by `+` toge
 <details>
 <summary>Vintage shortcuts</summary>
 
-Enable Sublime Text’s built-in **Vintage** package and choose **SublBook: Use Vintage Keys**. The notebook navigation shortcuts above still work. Each time you press `Enter` to edit a cell, you start in insert mode, even if `vintage_start_in_command_mode` is enabled.
+SublBook automatically uses Vintage inside cells when Sublime Text’s built-in **Vintage** package is enabled. When it’s disabled, cells use standard text editing. The same notebook navigation shortcuts work in both cases. Each time you press `Enter` to edit a cell, you start in insert mode, even if `vintage_start_in_command_mode` is enabled.
 
-Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode. Choose **SublBook: Use Jupyter Keys** to turn off Vintage editing in notebooks.
+Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode.
 
-Vintage motions stay within the current cell. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
+Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
 
 These additional shortcuts work in Vintage command mode.
 

@@ -25,7 +25,5 @@
     {"caption": "SublBook: Clear Output", "command": "subl_book", "args": {"action": "clear"}},
     {"caption": "SublBook: Save Notebook", "command": "subl_book", "args": {"action": "save"}},
     {"caption": "SublBook: Save Notebook As…", "command": "subl_book", "args": {"action": "save_as"}},
-    {"caption": "SublBook: Restart Helper", "command": "subl_book", "args": {"action": "helper"}},
-    {"caption": "SublBook: Use Vintage Keys", "command": "subl_book_preset", "args": {"keyboard": "vintage"}},
-    {"caption": "SublBook: Use Jupyter Keys", "command": "subl_book_preset", "args": {"keyboard": "jupyter"}}
+    {"caption": "SublBook: Restart Helper", "command": "subl_book", "args": {"action": "helper"}}
 ]

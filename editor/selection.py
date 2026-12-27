@@ -62,3 +62,20 @@ def constrain_motion(doc, key, previous=None):
     if corrected != original:
         sel.clear()
         sel.add_all(corrected)
+
+
+def goto_cell_line(doc, key, repeat=1, explicit_repeat=False, extend=False, ending="eof"):
+    """Resolve Vintage gg/G within the cell without visiting the buffer edges."""
+    view = doc.view
+    parts = doc.model.parts
+    _, _, start, end = parts[parts.indices[key]]
+    if explicit_repeat:
+        first = view.rowcol(start)[0]
+        last = view.rowcol(end)[0]
+        target = view.text_point(min(last, first + max(0, int(repeat) - 1)), 0)
+    else:
+        target = start if ending == "bof" else end
+    sel = view.sel()
+    regions = [R(r.a, target) if extend else R(target) for r in sel]
+    sel.clear()
+    sel.add_all(regions)

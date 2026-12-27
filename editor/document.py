@@ -21,6 +21,7 @@ from ..rendering.markdown_preview import render_markdown
 from ..rendering.renderer import Renderer
 from ..rendering.theme import refresh_scheme, scheme_key
 from . import projection, selection
+from .keyboard import sync_keyboard
 
 R = sublime.Region
 
@@ -536,6 +537,7 @@ def refresh_layout(token):
             d.renderer.drain()
         if now >= getattr(d, "next_check", 0) and not d.motion.until:
             d.next_check = now + 0.5
+            sync_keyboard(d)
             check_style(d)
         if (d.renderer.pending and not d.motion.until) or now < d.renderer.scroll_until:
             delay = FRAME_MS
