@@ -309,8 +309,18 @@ class Notebook:
                 self.submit(action)
             return
         if action in ("first", "last"):
-            if not self.invalid and self.model.parts:
-                self.focus(self.model.parts[0 if action == "first" else -1][0])
+            if self.invalid or not self.model.parts:
+                return
+            target = self.model.parts[0 if action == "first" else -1][0]
+            if action == "last" and self.view.settings().get("subl_book_command"):
+                # show() animates through intermediate cells. Jump directly
+                # to the end and let the renderer follow late output heights.
+                self.focus(target, scroll=False)
+                self.align_pending = False
+                self.renderer.jump_to_bottom()
+                self.schedule()
+            else:
+                self.focus(target)
             return
         if action in ("next", "previous") and not self.invalid:
             parts = self.model.parts
@@ -523,10 +533,19 @@ def open_book(window, path=None, original=None, backup=None):
         if original and original.is_valid() and not original.is_dirty():
             original.close()
         window.focus_view(v)
-        sublime.set_timeout(
-            lambda: doc.focus(doc.model.keys()[0]) if v.is_valid() and not doc.revision else None,
-            180,
-        )
+
+        def focus_first():
+            # A navigation command can run while the file is opening.
+            if (
+                v.is_valid()
+                and not doc.revision
+                and v.sel()
+                and doc.current() == model.parts[0][0]
+                and v.viewport_position()[1] == 0
+            ):
+                doc.focus(model.parts[0][0])
+
+        sublime.set_timeout(focus_first, 180)
     except Exception as e:
         sublime.error_message("Could not open notebook. Original file unchanged.\n" + str(e))
 

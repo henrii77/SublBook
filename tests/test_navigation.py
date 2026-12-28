@@ -1,0 +1,147 @@
+"""Notebook navigation across delayed paints and Goto Anything previews."""
+
+import sys
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
+
+package = ModuleType("navigation_test_package")
+package.__path__ = [str(Path(__file__).resolve().parents[1])]
+with patch.dict(
+    sys.modules,
+    sublime=Mock(),
+    sublime_plugin=SimpleNamespace(EventListener=object, TextChangeListener=object),
+    navigation_test_package=package,
+):
+    from navigation_test_package.editor import document, events
+    from navigation_test_package.rendering.renderer import Renderer
+
+
+class BottomJump(unittest.TestCase):
+    def setUp(self):
+        self.y = 0
+        self.height = 52021
+        v = self.view = Mock()
+        v.settings.return_value = {"subl_book_command": True}
+        v.is_read_only.return_value = True
+        v.viewport_extent.return_value = (1906, 962)
+        v.layout_extent.side_effect = lambda: (1906, self.height)
+        v.viewport_position.side_effect = lambda: (0, self.y)
+        v.set_viewport_position.side_effect = self.move
+        v.visible_region.return_value = SimpleNamespace(
+            begin=lambda: 10, end=lambda: 19
+        )
+        v.text_to_layout.return_value = (0, 100)
+        d = self.doc = Mock(invalid="", motion=SimpleNamespace(until=0))
+        d.view = v
+        d.current.return_value = "last"
+        d.model.parts = [("first", 0, 2, 8), ("last", 10, 12, 19)]
+        d.renderer = self.renderer = Renderer(d)
+        self.renderer.buffer_change = 1
+        self.renderer.cells["last"] = Mock(lines=[])
+
+    def move(self, pos, animate):
+        self.assertFalse(animate)
+        self.y = pos[1]
+
+    def test_last_follows_async_output_until_finished(self):
+        document.Notebook.action(self.doc, "last")
+        self.doc.focus.assert_called_once_with("last", scroll=False)
+        self.doc.schedule.assert_called_once()
+        self.assertEqual(self.y, 51059)
+        self.renderer.outputs.inflight.add("preview")
+        self.height += 463
+        self.renderer.drain()
+        self.assertEqual(self.y, 51522)
+        self.renderer.outputs.inflight.clear()
+        self.height += 422
+        self.renderer.drain()
+        self.assertEqual(self.y, 51944)
+        self.assertIsNone(self.renderer.bottom_jump)
+
+    def test_manual_scroll_or_selection_change_cancels_jump(self):
+        for reason in ("scroll", "selection", "edit"):
+            with self.subTest(reason=reason):
+                self.view.is_read_only.return_value = reason != "edit"
+                self.doc.current.return_value = (
+                    "first" if reason == "selection" else "last"
+                )
+                self.renderer.jump_to_bottom()
+                if reason == "scroll":
+                    self.y -= 90
+                before = self.y
+                self.height += 400
+                self.renderer.drain()
+                self.assertEqual(self.y, before)
+                self.assertIsNone(self.renderer.bottom_jump)
+
+
+class AutoOpen(unittest.TestCase):
+    def setUp(self):
+        self.listener = events.SublBookEvents()
+        self.pending = []
+        self.setup = []
+        self.opened = Mock()
+        callbacks = patch.multiple(
+            events,
+            sublime=SimpleNamespace(set_timeout=lambda cb, ms: self.pending.append(cb)),
+            pref=lambda name, default: True,
+            ensure=self.setup.append,
+            open_book=self.opened,
+        )
+        callbacks.start()
+        self.addCleanup(callbacks.stop)
+        v = self.view = Mock()
+        v.file_name.return_value = "Edge Cases.ipynb"
+        v.is_loading.return_value = v.is_dirty.return_value = False
+        self.settings = {}
+        v.settings.return_value = SimpleNamespace(
+            get=self.settings.get, set=self.settings.__setitem__
+        )
+        self.sheet = v.sheet.return_value
+        self.sheet.is_transient.return_value = False
+        w = self.window = v.window.return_value
+        w.get_view_index.return_value = (0, 1)
+        w.active_view.return_value = v
+        w.transient_view_in_group.return_value = None
+
+    def test_preview_load_waits_for_tab_activation(self):
+        self.sheet.is_transient.return_value = True
+        self.window.get_view_index.return_value = (0, -1)
+        self.window.transient_view_in_group.return_value = self.view
+        self.listener.on_load(self.view)
+        self.assertFalse(self.pending)
+        self.sheet.is_transient.return_value = False
+        self.window.get_view_index.return_value = (0, 1)
+        self.window.transient_view_in_group.return_value = None
+        self.listener.on_activated(self.view)
+        self.pending.pop()()
+        self.setup.pop()()
+        self.opened.assert_called_once_with(self.window, "Edge Cases.ipynb", self.view)
+
+    def test_detached_view_loses_transient_flag_before_becoming_invalid(self):
+        self.listener.on_load(self.view)
+        self.window.get_view_index.return_value = (-1, -1)
+        self.pending.pop()()
+        self.assertFalse(self.setup)
+        self.assertFalse(self.settings)
+
+    def test_existing_tab_used_as_preview_cannot_steal_focus(self):
+        self.listener.on_load(self.view)
+        self.window.transient_view_in_group.return_value = self.view
+        self.pending.pop()()
+        self.assertFalse(self.setup)
+
+    def test_switching_tabs_during_setup_allows_a_later_retry(self):
+        self.listener.on_load(self.view)
+        self.pending.pop()()
+        self.window.active_view.return_value = Mock()
+        self.setup.pop()()
+        self.opened.assert_not_called()
+        self.assertFalse(self.settings)
+        self.window.active_view.return_value = self.view
+        self.listener.on_activated(self.view)
+        self.pending.pop()()
+        self.setup.pop()()
+        self.opened.assert_called_once()

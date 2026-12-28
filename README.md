@@ -15,6 +15,8 @@ SublBook has been tested on macOS with Sublime Text 4 build 4215 and its Python 
 3. Open an `.ipynb` file or choose **SublBook: New Notebook**. To try the included example, open **Preferences → Browse Packages** and select [SublBook Demo.ipynb](examples/SublBook%20Demo.ipynb) in `SublBook/examples`.
 4. Choose **Set Up** when prompted. SublBook downloads Jupyter, pandas, Matplotlib and its other dependencies into a private environment. Your project environments stay unchanged.
 
+In Goto Anything (`⌘P` on macOS), browse notebook previews and press Enter to open the selected file in SublBook. Press Esc to dismiss the preview.
+
 Saved outputs appear when you open a notebook. To run the code yourself, [choose a kernel](#kernel).
 
 ## Commands
@@ -88,7 +90,7 @@ Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing.
 
 Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. With Vintage control keys enabled, `Ctrl+D` and `Ctrl+U` move the caret half a page down or up within the cell and keep the notebook view fixed. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
 
-With Vintage enabled, **cell navigation** also supports `gg` for the first cell and `Shift+G` for the last. Press `Ctrl+W` then `v` for two side-by-side panes, or `Ctrl+W` then `q` to close the current pane.
+With Vintage enabled, **cell navigation** also supports `gg` for the first cell and `Shift+G` for the last. `Shift+G` scrolls to the bottom of the notebook, including the last output. Scrolling away cancels the jump while previews are loading. Press `Ctrl+W` then `v` for two side-by-side panes, or `Ctrl+W` then `q` to close the current pane.
 
 These additional shortcuts work in Vintage command mode.
 

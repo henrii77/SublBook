@@ -12,6 +12,31 @@ from .selection import constrain_motion
 R = sublime.Region
 
 
+def selected_tab(v, window, path):
+    """A Goto Anything preview can outlive its tab and lose its transient flag."""
+    if (
+        not v.is_valid()
+        or v.window() != window
+        or v.file_name() != path
+        or v.is_loading()
+        or v.is_dirty()
+        or window.active_view() != v
+        or v.settings().get("is_widget")
+        or v.settings().get("subl_book_opened")
+    ):
+        return False
+    sheet = v.sheet()
+    group, index = window.get_view_index(v)
+    return (
+        group >= 0
+        and index >= 0
+        and sheet is not None
+        and not sheet.is_transient()
+        # An existing tab can also be serving as a preview.
+        and window.transient_view_in_group(group) is None
+    )
+
+
 class SublBookEvents(sublime_plugin.EventListener):
     def on_load(self, v):
         self.auto(v)
@@ -42,21 +67,22 @@ class SublBookEvents(sublime_plugin.EventListener):
         path = v.file_name()
         if not path or not path.lower().endswith(".ipynb") or not pref("open_ipynb", True):
             return
+        window = v.window()
+        # Ignore preview loads entirely. Accepting a result activates the
+        # promoted tab and runs auto() again.
+        if not window or not selected_tab(v, window, path):
+            return
 
-        def load():
-            if (
-                not v.is_valid()
-                or v.is_loading()
-                or v.is_dirty()
-                or not v.window()
-                or not v.sheet()
-                or v.sheet().is_transient()
-            ):
-                return
-            if v.settings().get("subl_book_opened") or v.settings().get("is_widget"):
+        def open_selected():
+            # First-time environment setup can finish long after focus changes.
+            if not selected_tab(v, window, path):
                 return
             v.settings().set("subl_book_opened", True)
-            ensure(lambda: open_book(v.window(), path, v))
+            open_book(window, path, v)
+
+        def load():
+            if selected_tab(v, window, path):
+                ensure(open_selected)
 
         sublime.set_timeout(load, 125)
 

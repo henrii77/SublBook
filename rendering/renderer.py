@@ -52,6 +52,7 @@ class Renderer:
         self.window = range(0)
         self.fold_state = None
         self.resize_anchor = None
+        self.bottom_jump = None
         self.scroll = None
         self.scroll_until = 0
         self.row_windows = []
@@ -92,6 +93,7 @@ class Renderer:
         self.markdown_pages.clear()
         self.index.previous.clear()
         self.resize_anchor = None
+        self.bottom_jump = None
         self.fold_state = None
         self.outputs.collect()
 
@@ -379,6 +381,12 @@ class Renderer:
                 if key in self.output_html:
                     self.deferred.add(key)
 
+    def jump_to_bottom(self):
+        v = self.view
+        y = max(0, v.layout_extent()[1] - v.viewport_extent()[1])
+        v.set_viewport_position((0, y), False)
+        self.bottom_jump = (self.doc.model.parts[-1][0], v.viewport_position()[1])
+
     def drain(self, *, reflow=False):
         """Prioritize visible cells, then use spare time for nearby cells."""
         v, d = self.view, self.doc
@@ -386,6 +394,13 @@ class Renderer:
         region = v.visible_region()
         first = region.begin()
         x, y = v.viewport_position()
+        if self.bottom_jump is not None and (
+            self.bottom_jump != (parts[-1][0], y)
+            or not v.is_read_only()
+            or d.current() != parts[-1][0]
+        ):
+            # Scrolling, editing or navigating away cancels the jump.
+            self.bottom_jump = None
         anchor = v.text_to_layout(first)[1] if y > 0 else None
         visible = visible_range(
             parts, first, region.end(), overscan=0 if reflow or d.motion.until else 2
@@ -479,7 +494,18 @@ class Renderer:
         key, _, _, end = parts[-1]
         if key in self.cells and key not in self.pending:
             self.cells[key].fill_viewport(end + 1)
-        if painted and anchor is not None:
+        if self.bottom_jump is not None:
+            self.jump_to_bottom()
+            if (
+                key in self.cells
+                and not self.pending
+                and not self.outputs.waiting
+                and not self.outputs.inflight
+                and not self.index.dirty
+            ):
+                self.bottom_jump = None
+            first = v.visible_region().begin()
+        elif painted and anchor is not None:
             self.restore_anchor(first, anchor, (x, y))
 
         if y > 0:
@@ -514,7 +540,11 @@ class Renderer:
     def restore_anchor(self, first, anchor, position):
         x, y = position
         v = self.view
-        if y > 0 and not getattr(self.doc, "align_pending", False):
+        if (
+            y > 0
+            and self.bottom_jump is None
+            and not getattr(self.doc, "align_pending", False)
+        ):
             delta = v.text_to_layout(first)[1] - anchor
             if delta:
                 v.set_viewport_position((x, max(0, y + delta)), False)
