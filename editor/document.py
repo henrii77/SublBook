@@ -70,13 +70,14 @@ class Notebook:
         virtual = Path(self.folder()) / f"{name}_subl_book_{self.view.id()}.py"
         settings.set("lsp_uri", virtual.as_uri().replace("file:", "sublbook:", 1))
 
-    def init(self):
+    def init(self, restored=False):
         v = self.view
         if not BOOKS:
             start_monitor()
         BOOKS[v.id()] = self
         self.notebook_gutter()
         v.set_scratch(True)
+        v.settings().set("subl_book_recovery", self.recovery.name)
         v.settings().set("subl_book", True)
         v.settings().set(COMMAND, True)
         v.settings().set("translate_tabs_to_spaces", True)
@@ -92,12 +93,18 @@ class Notebook:
         v.settings().set("line_padding_top", 0)
         v.settings().set("line_padding_bottom", 0)
         v.run_command(COMMAND + "_mode", dict(nav=True))
-        self.replace(self.model.keys(), self.model.keys()[0])
+        if restored:
+            # Session buffers retain the text and selection, but lose named
+            # regions, change listeners and all renderer decorations.
+            projection.bind_regions(self)
+            self.draw()
+        else:
+            self.replace(self.model.keys(), self.model.keys()[0])
         # LSP reads the syntax and projects code regions when the URI changes.
         self.set_notebook_path()
         v.clear_undo_stack()
         self.changes = projection.Changes(self)
-        # replace() has painted and aligned the first viewport already.
+        # The first viewport has already been painted.
         self.motion.size = tuple(map(int, v.viewport_extent()))
 
     def replace(self, keys, target):
@@ -485,6 +492,51 @@ def new_notebook():
     )
 
 
+def read_notebook(path):
+    raw = Path(path).read_bytes()
+    source = raw.decode("utf-8-sig")
+    # Preserve the original digest even for a zero-byte file.
+    book = json.loads(source) if source.strip() else new_notebook()
+    digest = hashlib.sha256(raw).hexdigest()
+    return book, digest
+
+
+def restore_book(v):
+    """Reattach a hot-exit scratch tab without replacing its contents."""
+    if not v.is_valid() or v.id() in BOOKS or v.is_loading() or v.file_name():
+        return
+    settings = v.settings()
+    if not v.is_scratch() or not settings.get(COMMAND) or (
+        COMMAND == "subl_book" and settings.get("subl_book_next")
+    ):
+        return
+    path = settings.get("subl_book_path") or None
+    name = settings.get("subl_book_recovery")
+    try:
+        backup = RECOVERY / name if name and Path(name).name == name else None
+        if backup and backup.is_file():
+            data = json.loads(backup.read_text(encoding="utf-8"))
+            if data["path"] != path or data.get("body"):
+                raise ValueError("Draft contains unmatched edits")
+            book, digest = data["book"], data["digest"]
+        else:
+            backup = None
+            if not path or v.name().startswith("● "):
+                raise ValueError("Missing notebook draft")
+            book, digest = read_notebook(path)
+        model = Model(book)
+        if model.compose(model.keys()) != v.substr(R(0, v.size())):
+            raise ValueError("Notebook source differs from the restored tab")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        v.set_status("subl_book", "SublBook • Tab left unchanged: " + str(error))
+        return
+    doc = Notebook(v, model, path, digest)
+    if backup:
+        doc.recovery = backup
+        doc.saved = -1
+    doc.init(restored=True)
+
+
 def open_book(window, path=None, original=None, backup=None):
     if not window or not window.is_valid():
         return
@@ -502,11 +554,7 @@ def open_book(window, path=None, original=None, backup=None):
             book = data["book"]
             digest = data["digest"]
         elif path and (original is None or Path(path).exists()):
-            raw = Path(path).read_bytes()
-            source = raw.decode("utf-8-sig")
-            # Preserve the original digest even for a zero-byte file.
-            book = json.loads(source) if source.strip() else new_notebook()
-            digest = hashlib.sha256(raw).hexdigest()
+            book, digest = read_notebook(path)
         else:
             book = new_notebook()
             digest = None
@@ -519,9 +567,10 @@ def open_book(window, path=None, original=None, backup=None):
         model = Model(book)  # Validate before creating a tab.
         v = window.new_file()
         doc = Notebook(v, model, path, digest)
-        doc.init()
         if backup:
             doc.recovery = backup
+        doc.init()
+        if backup:
             doc.saved = -1
             if data.get("body"):
                 # The last valid snapshot is in book. Keep any unassignable

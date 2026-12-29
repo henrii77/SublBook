@@ -114,6 +114,11 @@ def apply_edit(doc, edit, body, start, stop):
         v.insert(edit, start, body)
     finally:
         settings.set("translate_tabs_to_spaces", translate)
+    bind_regions(doc)
+
+
+def bind_regions(doc):
+    v = doc.view
     active = set(doc.model.keys())
     for key in doc.model.cells.keys() - active:
         v.erase_regions("subl_book.cell." + key)

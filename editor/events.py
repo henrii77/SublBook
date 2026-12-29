@@ -5,7 +5,7 @@ import sublime_plugin
 
 from ..core.runtime import BOOKS, COMMAND, COMPARISON, pref
 from ..kernel.environment import ensure
-from .document import open_book
+from .document import open_book, restore_book
 from .keyboard import vintage_editing, vintage_enabled
 from .selection import constrain_motion
 
@@ -62,6 +62,9 @@ class SublBookEvents(sublime_plugin.EventListener):
             sublime.set_timeout(clear)
 
     def auto(self, v):
+        if not v.file_name():
+            restore_book(v)
+            return
         if COMPARISON:
             return
         path = v.file_name()

@@ -7,7 +7,7 @@ import sublime
 import sublime_plugin
 
 from .core.runtime import BOOKS, COMPARISON, RECOVERY
-from .editor.document import open_book
+from .editor.document import open_book, restore_book
 from .editor.events import SublBookEvents  # noqa: F401 - registered by Sublime
 from .editor.keyboard import sync_keyboard, vintage_editing, vintage_enabled
 from .editor.projection import apply_edit
@@ -160,6 +160,13 @@ if COMPARISON:
     for _name, _command in list(globals().items()):
         if _name.startswith("SublBook") and _name.endswith("Command"):
             _command.__name__ = _name.replace("SublBook", "SublBookNext", 1)
+
+
+def plugin_loaded():
+    # Hot exit can restore tabs before event listeners are registered.
+    for window in sublime.windows():
+        for view in window.views():
+            restore_book(view)
 
 
 def plugin_unloaded():

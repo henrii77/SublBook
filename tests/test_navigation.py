@@ -145,3 +145,60 @@ class AutoOpen(unittest.TestCase):
         self.pending.pop()()
         self.setup.pop()()
         self.opened.assert_called_once()
+
+
+class SessionRestore(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "main.ipynb"
+        self.book = document.new_notebook()
+        self.book["cells"][0].update(source="answer = 42", execution_count=25)
+        self.path.write_text(document.json.dumps(self.book))
+        self.settings = {"subl_book": True, "subl_book_path": str(self.path)}
+        v = self.view = Mock()
+        v.file_name.return_value = None
+        v.name.return_value = self.path.name
+        v.settings.return_value = self.settings
+        v.is_loading.return_value = False
+        v.substr.return_value = "\u2063\nanswer = 42\n"
+        patcher = patch.multiple(document, RECOVERY=self.root, BOOKS={})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_existing_scratch_rebinds_once_with_execution_count(self):
+        with patch.object(document.Notebook, "init", autospec=True) as init:
+            document.restore_book(self.view)
+            doc = init.call_args.args[0]
+            self.assertIs(doc.view, self.view)
+            self.assertEqual(doc.model.book["cells"][0]["execution_count"], 25)
+            self.assertEqual(doc.saved, doc.revision)
+            document.BOOKS[self.view.id()] = doc
+            events.SublBookEvents().on_activated(self.view)
+            init.assert_called_once_with(doc, restored=True)
+
+    def test_draft_takes_precedence_over_disk(self):
+        draft = self.root / "draft.json"
+        self.settings["subl_book_recovery"] = draft.name
+        self.book["cells"][0]["source"] = "unsaved"
+        draft.write_text(document.json.dumps(dict(
+            path=str(self.path), book=self.book, digest="original"
+        )))
+        self.view.substr.return_value = "\u2063\nunsaved\n"
+        with patch.object(document.Notebook, "init", autospec=True) as init:
+            document.restore_book(self.view)
+            doc = init.call_args.args[0]
+            self.assertEqual(doc.recovery, draft)
+            self.assertEqual(doc.digest, "original")
+            self.assertNotEqual(doc.saved, doc.revision)
+
+    def test_conflict_leaves_session_text_untouched(self):
+        self.view.substr.return_value = "unmatched edits"
+        with patch.object(document.Notebook, "init") as init:
+            document.restore_book(self.view)
+            init.assert_not_called()
+        self.view.run_command.assert_not_called()
+        self.view.set_status.assert_called_once()
