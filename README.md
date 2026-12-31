@@ -146,7 +146,7 @@ Use **Preferences: SublBook Settings** to adjust the layout. The defaults leave 
 
 While you resize the window or a pane, SublBook keeps the previous cell width and line breaks. A narrower pane clips the right edge and may briefly show a horizontal scrollbar. A wider pane exposes more notebook background.
 
-On macOS, when the active window changes size with the primary mouse button down, SublBook holds the layout through pauses and redraws on release. Other size changes use a short adaptive delay. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
+On macOS, SublBook checks for a press on the active window’s left or right edge so it can hold the frame before the first resize step. It keeps the layout through pauses and direction changes, then redraws on release. Other size changes use a short adaptive delay. Editing or clicking in the notebook applies the new layout immediately. Set `"defer_resize": false` in **Preferences: SublBook Settings** for live resizing.
 
 **SublBook: Rebuild View** recreates decorations while keeping the kernel running. Closing the notebook or reloading the plugin ends the session.
 
@@ -178,7 +178,9 @@ Open a notebook and choose **Set Up** if prompted. Save open notebooks before re
 
 SublBook checks visible panes every 64 ms at rest and every 32 ms for one second after a redraw. When only some rows have spacers, the interval drops to 16 ms. With deferred resizing, SublBook sets the native wrap column when it draws the cells. This keeps line breaks in place even if the window snaps to a new size before the first resize callback. Sublime controls the actual timing.
 
-The resize monitor checks the macOS primary button only after a viewport change and during a detected drag. It checks for release every 4 ms and requests a redraw on that pass. The button state is system-wide, so an unrelated click during a size change can also trigger a hold.
+With deferred resizing, visible panes get an extra viewport check every 8 ms between full passes. On macOS an independent async timer checks the primary mouse button at the same interval. Only a new press triggers a check against the bounds of the window under the pointer. A side-edge press in Sublime wakes the main thread to pin visible source-line borders. Moving an existing selection to the edge does not trigger this check.
+
+If the initial press is missed, window geometry is unavailable, or a pane divider moves, a viewport change still starts the hold. In that case annotations can follow the viewport until the first callback. During a drag the monitor checks for release every 4 ms and requests a redraw on that pass.
 
 For keyboard resizing, animations and systems without a button signal, SublBook waits for 50 ms of stable size when mounted cells have wrapped lines or the notebook has more than 64 cells. This covers a slow first animation step. In smaller notebooks without wrapped lines, an isolated change waits 15 ms. Repeated changes up to 50 ms apart use twice the latest interval, limited to 32–50 ms.
 

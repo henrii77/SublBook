@@ -24,7 +24,7 @@ from ..rendering.theme import refresh_scheme, scheme_key
 from . import projection, selection
 from .keyboard import sync_keyboard
 from .movement import Movement
-from .pointer import primary_button_down
+from .pointer import ResizeWatch, primary_button_down
 
 R = sublime.Region
 
@@ -602,6 +602,7 @@ def open_book(window, path=None, original=None, backup=None):
 
 
 _monitor = 0
+_resize_watch = ResizeWatch()
 
 
 def sync_height(doc):
@@ -617,11 +618,24 @@ def start_monitor():
     # A quick close/reopen may leave a callback from the previous notebook.
     global _monitor
     _monitor += 1
+    _resize_watch.watch(None, resize_pressed, PROBE_MS)
     sublime.set_timeout(lambda token=_monitor: refresh_layout(token), PROBE_MS)
 
 
-def refresh_layout(token, watched=(), deadline=0, interval=0):
-    if token != _monitor or not BOOKS:
+def resize_pressed(window):
+    # An immediate wake can run before the first viewport change, even when
+    # live resizing delays the pending timer. Replace that timer's chain.
+    global _monitor
+    if BOOKS and window == sublime.active_window():
+        _monitor += 1
+        refresh_layout(_monitor, resize_window=window)
+
+
+def refresh_layout(token, watched=(), deadline=0, interval=0, *, resize_window=None):
+    if token != _monitor:
+        return
+    if not BOOKS:
+        _resize_watch.watch(None, resize_pressed, PROBE_MS)
         return
     now = monotonic()
     # Only read the last visible views' sizes between monitor passes.
@@ -644,7 +658,8 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
                 return
 
     visible = []
-    button_window = None
+    deferred = set()
+    button_window = resize_window
     delay = IDLE_MS
     for d in list(BOOKS.values()):
         v = d.view
@@ -659,15 +674,17 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
                 d.motion.until = now
             continue
         visible.append(d)
+        if d.renderer.defer_resize and not d.invalid:
+            deferred.add(window)
         changed, settled = d.motion.sample(tuple(map(int, v.viewport_extent())), now)
         if d.motion.dragging or (
-            changed
+            (changed or window == resize_window)
             and d.renderer.layout
             and not d.invalid
             and (d.motion.held is not None or pref("defer_resize", True))
         ):
-            # The button is session-wide. Query once per pass, only for
-            # deferred resizes, and associate it with the active window.
+            # A viewport change is also sufficient without an edge signal
+            # (split dividers, animations and other platforms).
             if button_window is None:
                 button_window = primary_button_down() and sublime.active_window()
             if d.motion.held is None:
@@ -694,14 +711,16 @@ def refresh_layout(token, watched=(), deadline=0, interval=0):
             check_style(d)
         if (d.renderer.pending and not d.motion.until) or now < d.renderer.scroll_until:
             delay = min(delay, FRAME_MS)
+    front = sublime.active_window() if deferred else None
+    _resize_watch.watch(front if front in deferred else None, resize_pressed, PROBE_MS)
     if BOOKS:
         elapsed = int((monotonic() - now) * 1000)
         remaining = max(1, delay - elapsed)
-        # An idle window gets one extra size check halfway through its
-        # 64 ms interval. During a drag the normal monitor is already faster.
-        interval = (
-            PROBE_MS if any(now < d.motion.active_until for d in visible) else ACTIVE_MS
-        )
+        # Native annotations follow the viewport on its first resize step.
+        # Probe visible deferred views even when idle, but keep maintenance
+        # on its normal deadline.
+        active = any(now < d.motion.active_until for d in visible)
+        interval = PROBE_MS if deferred or active else ACTIVE_MS
         if visible and remaining > interval:
             deadline = now + delay / 1000
             sublime.set_timeout(

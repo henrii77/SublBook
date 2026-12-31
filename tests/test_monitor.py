@@ -48,6 +48,7 @@ class Monitor(unittest.TestCase):
             primary_button_down=Mock(return_value=False),
             BOOKS={},
             _monitor=0,
+            _resize_watch=Mock(),
             check_style=Mock(),
             sync_keyboard=Mock(),
             pref=Mock(return_value=False),
@@ -65,7 +66,7 @@ class Monitor(unittest.TestCase):
         window = view.window.return_value
         window.get_view_index.return_value = (0, 0)
         window.active_view_in_group.return_value = view
-        renderer = Mock(row_windows={}, pending=False, scroll_until=0)
+        renderer = Mock(defer_resize=False, row_windows={}, pending=False, scroll_until=0)
         renderer.scrolled.return_value = False
         doc = SimpleNamespace(
             view=view,
@@ -95,6 +96,7 @@ class Monitor(unittest.TestCase):
         doc.status = Mock()
         doc.scheme_files = ("local", "navigation")
         doc.renderer.view = doc.view
+        doc.renderer.defer_resize = True
         doc.renderer.cells = {}
         doc.renderer.layout = Layout.measure(913, 24, 10.2, 0, {})
         settings = ViewSettings(
@@ -109,6 +111,89 @@ class Monitor(unittest.TestCase):
         doc.draw.side_effect = lambda: document.Notebook.draw(doc)
         self.tick(PROBE_MS)
         return settings
+
+    def edge_press(self):
+        # An async wake supersedes (but cannot unschedule) the main timer.
+        old, _ = self.pending.pop()
+        window, notify, interval = document._resize_watch.watch.call_args.args
+        self.assertEqual(window, self.doc.view.window())
+        self.assertEqual(interval, PROBE_MS)
+        document.primary_button_down.return_value = True
+        notify(window)
+        old()
+
+    def test_edge_press_pins_before_delayed_first_size_and_holds_through_reversal(self):
+        self.deferred_view()
+        doc = self.doc
+        self.edge_press()
+        held = doc.motion.held
+        self.assertIsNotNone(held)
+        self.assertTrue(doc.motion.dragging)
+        self.assertEqual(doc.motion.size, (918, 680))
+        for width in (918, 444, 1040, 1040, 790):
+            self.now += 0.7
+            doc.view.viewport_extent.return_value = (width, 680)
+            self.tick(DRAG_MS)
+            self.assertIs(doc.motion.held, held)
+            doc.draw.assert_not_called()
+        document.primary_button_down.return_value = False
+        self.tick(DRAG_MS)
+        self.assertIsNone(doc.motion.held)
+        self.assertEqual(doc.motion.size, (790, 680))
+        self.tick(PROBE_MS)
+        doc.draw.assert_called_once()
+
+    def test_outward_drag_finishes_before_the_next_timer(self):
+        self.deferred_view()
+        doc = self.doc
+        self.edge_press()
+        self.assertTrue(doc.motion.dragging)
+        self.now += 1.27
+        doc.view.viewport_extent.return_value = (1392, 680)
+        document.primary_button_down.return_value = False
+        self.tick(DRAG_MS)
+        self.assertIsNone(doc.motion.held)
+        self.assertEqual(doc.motion.size, (1392, 680))
+        doc.draw.assert_called_once()
+
+    def test_edge_press_only_pins_visible_deferred_views_in_the_active_window(self):
+        self.deferred_view()
+        window = self.doc.view.window()
+        other = self.add_view(2)
+        other.renderer.defer_resize = True
+        hidden = self.add_view(3)
+        hidden.view.window.return_value = window
+        split = self.add_view(4)
+        split.view.window.return_value = window
+        split.renderer.view = split.view
+        split.renderer.cells = {}
+        split.renderer.layout = self.doc.renderer.layout
+        split.renderer.defer_resize = True
+        window.get_view_index.side_effect = lambda v: (int(v == split.view), 0)
+        window.active_view_in_group.side_effect = [self.doc.view, split.view].__getitem__
+        self.edge_press()
+        self.assertTrue(self.doc.motion.dragging)
+        self.assertTrue(split.motion.dragging)
+        self.assertIsNone(other.motion.held)
+        self.assertIsNone(hidden.motion.held)
+        document.primary_button_down.return_value = False
+        self.tick(DRAG_MS)
+        self.assertFalse(self.doc.motion.dragging)
+        self.doc.draw.assert_called_once()
+
+    def test_no_early_hold_after_focus_switch_or_disabling_deferral(self):
+        self.deferred_view()
+        window = self.doc.view.window()
+        document.sublime.active_window.return_value = Mock()
+        document.resize_pressed(window)
+        self.assertIsNone(self.doc.motion.held)
+        self.tick(PROBE_MS)
+        document.sublime.active_window.return_value = window
+        self.doc.renderer.defer_resize = document.pref.return_value = False
+        self.edge_press()
+        self.assertIsNone(self.doc.motion.held)
+        self.assertIsNone(document._resize_watch.watch.call_args.args[0])
+        self.doc.draw.assert_not_called()
 
     def test_button_holds_through_pause_and_releases_on_final_size(self):
         settings = self.deferred_view()
@@ -320,6 +405,34 @@ class Monitor(unittest.TestCase):
         layer.annotate.assert_called_once_with(
             doc.renderer.layout, shifted, "stroke", "color", "background"
         )
+
+    def test_ordinary_button_press_waits_for_a_size_change(self):
+        doc = self.doc
+        doc.motion.active_until = 0
+        self.deferred_view()
+        document.primary_button_down.return_value = True
+        for _ in range(IDLE_MS // PROBE_MS - 1):
+            self.tick(PROBE_MS)
+        doc.renderer.scrolled.assert_called_once()
+        self.tick(PROBE_MS)
+        self.assertEqual(doc.renderer.scrolled.call_count, 2)
+        document.primary_button_down.assert_not_called()
+        doc.view.sel.assert_not_called()
+        doc.view.has_non_empty_selection_region.assert_not_called()
+        doc.view.erase_regions.assert_not_called()
+        self.assertIsNone(doc.motion.held)
+        doc.view.viewport_extent.return_value = (810, 600)
+        self.tick(PROBE_MS)
+        self.assertTrue(doc.motion.dragging)
+        held = doc.motion.held
+        doc.view.viewport_extent.return_value = (880, 600)
+        self.tick(DRAG_MS)
+        self.assertIs(doc.motion.held, held)
+        doc.draw.assert_not_called()
+        document.primary_button_down.return_value = False
+        self.tick(DRAG_MS)
+        doc.draw.assert_called_once()
+        self.assertIsNone(doc.motion.held)
 
     def test_removing_scrollbar_does_not_start_another_resize(self):
         self.deferred_view()
