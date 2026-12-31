@@ -63,6 +63,7 @@ The tables use macOS key names. `Option` is `Alt`. Press keys joined by `+` toge
 | --- | --- | --- |
 | Edit selected cell | `Enter` | Navigation |
 | Return to navigation | `Esc` | Editing |
+| Move by displayed row within a cell | `↑` / `↓` (hold `Shift` to select) | Editing |
 | Select previous / next cell | `↑` / `↓` or `K` / `J` | Navigation |
 | Jump to previous / next cell | `Ctrl+Option+↑` / `Ctrl+Option+↓` | Either |
 | Run in place | `Cmd+Enter` (macOS) or `Ctrl+Enter` | Either |
@@ -88,7 +89,7 @@ SublBook automatically uses Vintage inside cells when Sublime Text’s built-in 
 
 Press `Ctrl+[` to enter Vintage normal (command) mode. Use `i` to resume typing. `Esc` returns directly to notebook navigation from insert, normal or visual mode.
 
-Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. With Vintage control keys enabled, `Ctrl+D` and `Ctrl+U` move the caret half a page down or up within the cell and keep the notebook view fixed. Use `j` and `k` to move by line while editing in normal mode. Press `Esc` first to use `j` and `k` to move between cells.
+Vintage motions stay within the current cell. `gg` and `Shift+G` jump to its start and end without scrolling the notebook. With Vintage control keys enabled, `Ctrl+D` and `Ctrl+U` move the caret half a page down or up within the cell and keep the notebook view fixed. Use `j` and `k` to move by displayed row in normal mode. Wrapped rows count separately. The caret remembers its horizontal position across shorter lines. Press `Esc` first to use `j` and `k` to move between cells.
 
 With Vintage enabled, **cell navigation** also supports `gg` for the first cell and `Shift+G` for the last. `Shift+G` scrolls to the bottom of the notebook, including the last output. Scrolling away cancels the jump while previews are loading. Press `Ctrl+W` then `v` for two side-by-side panes, or `Ctrl+W` then `q` to close the current pane.
 

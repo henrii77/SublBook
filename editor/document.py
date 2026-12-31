@@ -23,6 +23,7 @@ from ..rendering.renderer import Renderer
 from ..rendering.theme import refresh_scheme, scheme_key
 from . import projection, selection
 from .keyboard import sync_keyboard
+from .movement import Movement
 from .pointer import primary_button_down
 
 R = sublime.Region
@@ -46,6 +47,7 @@ class Notebook:
         self.known = set(self.model.keys())
         self.redraw = False
         self.motion = Motion()
+        self.movement = Movement(self)
         self.draft = Draft()
         self.recovery = RECOVERY / (uuid.uuid4().hex + ".json")
         self.folded = set()

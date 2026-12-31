@@ -12,7 +12,7 @@ def focus(doc, k, scroll=True):
     pos = end + 1 if k in doc.markdown_previews else start
     doc.view.sel().clear()
     doc.view.sel().add(R(pos))
-    doc.last_caret = pos
+    doc.movement.last_caret = pos
     if not scroll:
         return
     if hasattr(doc, "active_cell") and doc.active_cell != k:
@@ -42,59 +42,55 @@ def current(doc):
     return doc.model.at(doc.view.sel()[0].b if doc.view.sel() else 0)
 
 
-def wrapped_target(view, before, point, forward):
-    # At a continuation spacer Sublime assigns the boundary caret to the
-    # preceding row. j can stay on that row and k can skip a row entirely.
-    position = view.text_to_layout
-    target_y = position(before)[1] + (1 if forward else -1) * view.line_height()
-    if (
-        position(point)[1] < target_y
-        and position(point + 1)[1] == target_y
-        and view.substr(point) != "\n"
-    ):
-        return point + 1
-    return point
-
-
-def constrain_motion(doc, key, previous=None, *, forward=None):
-    """Clip both ends, even when a motion replaces the original anchor."""
-    parts = doc.model.parts
-    if key not in parts.indices:
-        return
-    sel = doc.view.sel()
-    corrected = []
-    original = list(sel)
-    vertical = previous is not None and len(previous) == len(original)
-    for i, r in enumerate(original):
-        a, b = doc.model.clamp_selection(r.a, r.b, cell=key)
-        if (a, b) == (r.a, r.b):
-            if vertical and forward is not None and b < parts[parts.indices[key]][3]:
-                target = wrapped_target(doc.view, previous[i].b, b, forward)
-                if target != b:
-                    r = R(target if r.empty() else a, target, r.xpos)
-            corrected.append(r)
-        elif vertical:
-            # j/k against a cell edge should leave the column unchanged.
-            corrected.append(previous[i])
-        else:
-            corrected.append(R(a, b, r.xpos))
-    if corrected != original:
-        sel.clear()
-        sel.add_all(corrected)
-
-
-def goto_cell_line(doc, key, repeat=1, explicit_repeat=False, extend=False, ending="eof"):
-    """Resolve Vintage gg/G within the cell without visiting the buffer edges."""
-    view = doc.view
-    parts = doc.model.parts
-    _, _, start, end = parts[parts.indices[key]]
+def line_target(
+    view, region, start, end, repeat=1, explicit_repeat=False, extend=False, ending="eof"
+):
+    """Resolve gg/G and counted jumps in the originating cell."""
     if explicit_repeat:
         first = view.rowcol(start)[0]
         last = view.rowcol(end)[0]
         target = view.text_point(min(last, first + max(0, int(repeat) - 1)), 0)
     else:
         target = start if ending == "bof" else end
-    sel = view.sel()
-    regions = [R(r.a, target) if extend else R(target) for r in sel]
-    sel.clear()
-    sel.add_all(regions)
+    return R(region.a, target) if extend else R(target)
+
+
+def editable(model, regions, direction=0):
+    """Validate every replacement before changing text or a Vintage register."""
+    for region in regions:
+        a, b = region.begin(), region.end()
+        if a == b:
+            a += min(0, direction)
+            b += max(0, direction)
+        if not model.contains(a, b):
+            return False
+    return True
+
+
+def copy_source(doc):
+    chunks = [
+        doc.view.substr(R(max(r.begin(), start), min(r.end(), end)))
+        for r in doc.view.sel()
+        for _, _, start, end in doc.model.parts
+        if r.begin() <= end and start <= r.end()
+    ]
+    sublime.set_clipboard("\n\n".join(chunks))
+
+
+def cut_lines(doc):
+    """Return safe cut ranges, [] to block, or None for ordinary native cut."""
+    ranges = []
+    clipped = False
+    for region in doc.view.sel():
+        point = region.b
+        _, _, start, end = doc.model.parts[doc.model.locate(point)]
+        line = doc.view.full_line(point)
+        left, right = max(start, line.begin()), min(end, line.end())
+        if line.end() > end:
+            clipped = True
+            if left > start:
+                left -= 1  # Remove the preceding source newline on the final row.
+        if left >= right:
+            return []
+        ranges.append(R(left, right))
+    return ranges if clipped else None

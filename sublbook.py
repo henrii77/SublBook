@@ -17,7 +17,6 @@ from .editor.keyboard import (
     vintage_enabled,
 )
 from .editor.projection import apply_edit
-from .editor.selection import constrain_motion, goto_cell_line
 from .kernel.environment import ensure
 from .rendering.theme import apply_scheme
 
@@ -51,19 +50,19 @@ class SublBookCommand(sublime_plugin.TextCommand):
         return self.view.id() in BOOKS
 
 
+class SublBookMoveRowsCommand(sublime_plugin.TextCommand):
+    def run(self, edit, delta, extend=False, reveal=True):
+        doc = BOOKS.get(self.view.id())
+        if doc and not doc.invalid:
+            doc.movement.vertical(delta, extend, reveal=reveal)
+
+
 class SublBookVintageMotionCommand(sublime_plugin.TextCommand):
     def run(self, edit, inner, **args):
         doc = BOOKS.get(self.view.id())
         if not doc or doc.invalid or not vintage_editing(self.view):
             return
-        key = getattr(doc, "motion_cell", None) or doc.current()
-        if inner == "vi_goto_line":
-            goto_cell_line(doc, key, **args)
-            return
-        vertical = inner == "move" and args.get("by") == "lines"
-        previous = list(self.view.sel()) if vertical else None
-        self.view.run_command(inner, args)
-        constrain_motion(doc, key, previous, forward=args.get("forward"))
+        doc.movement.motion(inner, args)
 
 
 class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
@@ -72,7 +71,7 @@ class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
         if doc and not doc.invalid and vintage_editing(self.view):
             # Linewise operators expand again after the motion, adding the
             # newline that separates the last source line from cell padding.
-            constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
+            doc.movement.constrain()
             self.view.run_command("vi_delete", args)
 
 
@@ -81,15 +80,15 @@ class SublBookVintageCutCommand(sublime_plugin.TextCommand):
         doc = BOOKS.get(self.view.id())
         if not doc or doc.invalid or not vintage_editing(self.view):
             return
-        constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
-        cut_characters(self.view, forward, args)
+        doc.movement.constrain()
+        cut_characters(doc, forward, args)
 
 
 class SublBookVintagePasteCommand(sublime_plugin.TextCommand):
-    def run(self, edit, text):
+    def run(self, edit, text, forward=True):
         doc = BOOKS.get(self.view.id())
         if doc and not doc.invalid and vintage_editing(self.view):
-            paste_lines(doc, edit, text)
+            paste_lines(doc, edit, text, forward)
 
 
 class SublBookHistoryCommand(sublime_plugin.WindowCommand):

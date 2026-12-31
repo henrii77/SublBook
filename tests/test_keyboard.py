@@ -26,14 +26,18 @@ class Keyboard(unittest.TestCase):
         sys.modules["Vintage.vintage"] = Mock()
 
     def test_cut_does_not_capture_cell_separator(self):
+        from core.notebook import Model, blank
+
+        self.doc.model = Model({"nbformat": 4, "cells": [dict(blank(), source="abcde")]})
         region = Mock(b=7)
+        region.begin.side_effect = region.end.side_effect = lambda: region.b
         region.empty.return_value = True
         self.view.sel.return_value = [region]
         self.view.line.return_value.end.return_value = 7
-        self.keyboard.cut_characters(self.view, True, {})
+        self.keyboard.cut_characters(self.doc, True, {})
         self.view.run_command.assert_not_called()
         region.b = 6
-        self.keyboard.cut_characters(self.view, True, {"register": "a"})
+        self.keyboard.cut_characters(self.doc, True, {"register": "a"})
         self.view.run_command.assert_called_once_with("vi_right_delete", {"register": "a"})
 
     def test_linewise_paste_keeps_last_newline_outside_source(self):
@@ -92,6 +96,32 @@ class Keyboard(unittest.TestCase):
         self.assertIsNone(self.keyboard.linewise_paste(self.view, {}))
         self.assertEqual(vintage.g_input_state.prefix_repeat_digits, [3])
 
+    def test_arrow_keys_work_with_or_without_vintage(self):
+        for enabled in (True, False):
+            self.ignored[:] = [] if enabled else ["Vintage"]
+            args = {"by": "lines", "forward": True, "extend": True}
+            result = self.keyboard.route_command(self.doc, "subl_book", "move", args)
+            self.assertEqual(result, ("subl_book_move_rows", {"delta": 1, "extend": True}))
+        self.settings["subl_book_command"] = True
+        self.assertIsNone(self.keyboard.route_command(self.doc, "subl_book", "move", args))
+
+    def test_half_page_uses_display_rows_and_consumes_count(self):
+        self.settings["command_mode"] = True
+        self.doc.movement = Mock()
+        self.view.viewport_extent.return_value = (900, 600)
+        self.view.line_height.return_value = 20
+        self.view.has_non_empty_selection_region.return_value = False
+        vintage = sys.modules["Vintage.vintage"]
+        vintage.digits_to_number.return_value = 3
+        vintage.g_input_state.prefix_repeat_digits = [3]
+        for expected in (-3, -15):
+            command, args = self.keyboard.route_command(
+                self.doc, "subl_book", "vi_scroll_lines", {"forward": False}
+            )
+            self.assertEqual(command, "subl_book_move_rows")
+            self.assertEqual(args, {"delta": expected, "extend": False, "reveal": False})
+            self.doc.movement.begin.assert_called_with(keep_viewport=True)
+
     def test_automatic_switch_in_open_cell(self):
         self.ignored.append("Vintage")
         self.keyboard.sync_keyboard(self.doc)
@@ -133,19 +163,18 @@ class Keyboard(unittest.TestCase):
         self.view.text_point.side_effect = lambda row, col: sum(
             map(len, body.splitlines(keepends=True)[:row])
         )
-        regions = MagicMock()
-        self.view.sel.return_value = regions
-        sys.modules["sublime"].Region = lambda a, b: (a, b)
-        jump = importlib.import_module("editor.selection").goto_cell_line
+        jump = self.keyboard.selection.line_target
+        region = patch.object(self.keyboard.selection, "R", lambda a, b: (a, b))
+        region.start()
+        self.addCleanup(region.stop)
         for args, target in [
             ({"ending": "bof"}, start),
             ({"ending": "eof"}, end),
             ({"explicit_repeat": True, "repeat": 2}, start + 4),
             ({"explicit_repeat": True, "repeat": 99}, start + 8),
         ]:
-            regions.__iter__.return_value = iter([SimpleNamespace(a=start + 1)])
-            jump(self.doc, key, extend=True, **args)
-            regions.add_all.assert_called_with([(start + 1, target)])
+            result = jump(self.view, SimpleNamespace(a=start + 1), start, end, extend=True, **args)
+            self.assertEqual(result, (start + 1, target))
         self.view.run_command.assert_not_called()
         self.view.show.assert_not_called()
 
