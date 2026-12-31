@@ -6,7 +6,7 @@ import sublime_plugin
 from ..core.runtime import BOOKS, COMMAND, COMPARISON, pref
 from ..kernel.environment import ensure
 from .document import open_book, restore_book
-from .keyboard import vintage_editing, vintage_enabled
+from .keyboard import linewise_paste, vintage_editing, vintage_enabled
 from .selection import constrain_motion
 
 R = sublime.Region
@@ -155,7 +155,9 @@ class SublBookEvents(sublime_plugin.EventListener):
         if getattr(doc, "motion_viewport", None) is not None:
             v.set_viewport_position(doc.motion_viewport, False)
             doc.motion_viewport = None
-        if command in ("unfold", "unfold_all", "fold"):
+        if command in ("undo", "redo", "soft_undo", "soft_redo"):
+            doc.renderer.invalidate_annotations()
+        elif command in ("unfold", "unfold_all", "fold"):
             doc.schedule()
 
     def on_text_command(self, v, command, args):
@@ -176,6 +178,10 @@ class SublBookEvents(sublime_plugin.EventListener):
                 command == "set_motion" and args and args.get("motion") == "vi_goto_line"
             ):
                 doc.motion_viewport = v.viewport_position()
+            if command == "vi_paste_right":
+                text = linewise_paste(v, args or {})
+                if text:
+                    return COMMAND + "_vintage_paste", {"text": text}
             # Vintage runs nested commands before Sublime reports selection changes.
             # Keep repeat, direction and character arguments visible to Vintage.
             if command in ("set_motion", "set_action_motion", "set_action") and args:
@@ -185,6 +191,13 @@ class SublBookEvents(sublime_plugin.EventListener):
                     updated["motion"] = COMMAND + "_vintage_motion"
                 if args.get("action") == "vi_delete":
                     updated["action"] = COMMAND + "_vintage_delete"
+                elif command == "set_action_motion" and args.get("action") in (
+                    "vi_right_delete", "vi_left_delete"
+                ):
+                    updated["action"] = COMMAND + "_vintage_cut"
+                    updated["action_args"] = dict(
+                        args.get("action_args") or {}, forward=args["action"] == "vi_right_delete"
+                    )
                 if updated != args:
                     return command, updated
         if doc and command == "select_all" and not doc.invalid and not doc.muting:

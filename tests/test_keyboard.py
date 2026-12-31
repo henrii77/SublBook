@@ -25,6 +25,73 @@ class Keyboard(unittest.TestCase):
         self.doc = SimpleNamespace(view=self.view)
         sys.modules["Vintage.vintage"] = Mock()
 
+    def test_cut_does_not_capture_cell_separator(self):
+        region = Mock(b=7)
+        region.empty.return_value = True
+        self.view.sel.return_value = [region]
+        self.view.line.return_value.end.return_value = 7
+        self.keyboard.cut_characters(self.view, True, {})
+        self.view.run_command.assert_not_called()
+        region.b = 6
+        self.keyboard.cut_characters(self.view, True, {"register": "a"})
+        self.view.run_command.assert_called_once_with("vi_right_delete", {"register": "a"})
+
+    def test_linewise_paste_keeps_last_newline_outside_source(self):
+        from core.notebook import Model, blank
+
+        model = Model({"nbformat": 4, "cells": [blank(), dict(blank(), source="abc"), blank()]})
+        body = model.compose(model.keys())
+        self.doc.model = model
+        key, _, start, end = model.parts[1]
+        vintage = sys.modules["Vintage.vintage"]
+        vintage.g_input_state.register = "a"
+        vintage.g_input_state.prefix_repeat_digits = [2]
+        vintage.digits_to_number.return_value = 2
+        vintage.get_register.return_value = "xyz\n"
+        self.view.has_non_empty_selection_region.return_value = False
+        text = self.keyboard.linewise_paste(self.view, {})
+        vintage.get_register.assert_called_once_with(self.view, "a")
+        self.assertEqual(text, "xyz\nxyz\n")
+        self.assertEqual(vintage.g_input_state.prefix_repeat_digits, [])
+
+        selection = MagicMock()
+        selection.__iter__.return_value = [Mock(b=start)]
+        self.view.sel.return_value = selection
+        self.view.line.return_value.end.return_value = end
+        self.view.insert.return_value = len(text)
+        self.keyboard.paste_lines(self.doc, None, text)
+        _, point, value = self.view.insert.call_args.args
+        self.assertTrue(model.edit_source(point, point, value, len(body) + len(value)))
+        self.assertEqual(model.cells[key]["source"], "abc\nxyz\nxyz")
+        self.assertEqual(model.compose(model.keys()), body[:point] + value + body[point:])
+
+    def test_linewise_paste_fills_empty_final_cell(self):
+        from core.notebook import Model, blank
+
+        model = Model({"nbformat": 4, "cells": [dict(blank(), source="import numpy"), blank()]})
+        body = model.compose(model.keys())
+        self.doc.model = model
+        key, _, start, end = model.parts[-1]
+        selection = MagicMock()
+        selection.__iter__.return_value = [Mock(b=start)]
+        self.view.sel.return_value = selection
+        self.view.line.return_value.end.return_value = end
+        value = "from math import comb"
+        self.view.insert.return_value = len(value)
+        self.keyboard.paste_lines(self.doc, None, value + "\n")
+        self.view.insert.assert_called_once_with(None, start, value)
+        self.assertTrue(model.edit_source(start, end, value, len(body) + len(value)))
+        self.assertEqual(model.cells[key]["source"], value)
+        self.assertEqual(model.compose(model.keys()), body[:-1] + value + "\n")
+
+    def test_character_paste_leaves_vintage_prefix_intact(self):
+        self.view.has_non_empty_selection_region.return_value = False
+        vintage = sys.modules["Vintage.vintage"]
+        vintage.get_register.return_value = "x"
+        vintage.g_input_state.prefix_repeat_digits = [3]
+        self.assertIsNone(self.keyboard.linewise_paste(self.view, {}))
+        self.assertEqual(vintage.g_input_state.prefix_repeat_digits, [3])
+
     def test_automatic_switch_in_open_cell(self):
         self.ignored.append("Vintage")
         self.keyboard.sync_keyboard(self.doc)

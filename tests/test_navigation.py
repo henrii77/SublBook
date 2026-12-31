@@ -14,8 +14,51 @@ with patch.dict(
     sublime_plugin=SimpleNamespace(EventListener=object, TextChangeListener=object),
     navigation_test_package=package,
 ):
-    from navigation_test_package.editor import document, events
+    from navigation_test_package.editor import document, events, selection
     from navigation_test_package.rendering.renderer import Renderer
+
+
+class VintageRows(unittest.TestCase):
+    def test_vertical_motion_at_wrapped_row_start(self):
+        from core.notebook import Model, blank
+
+        model = Model({"nbformat": 4, "cells": [dict(blank(), source="word " * 6)]})
+        key, _, start, end = model.parts[0]
+        view = Mock()
+        doc = SimpleNamespace(model=model, view=view)
+        view.line_height.return_value = 24
+        view.substr.return_value = "w"
+        view.text_to_layout.side_effect = {
+            start: (45, 48), start + 10: (147, 48), start + 11: (55, 72),
+            start + 20: (147, 72), start + 21: (55, 96),
+        }.__getitem__
+
+        def region(a, b, xpos=45):
+            return SimpleNamespace(a=a, b=b, xpos=xpos, empty=lambda: a == b)
+
+        class Selection(list):
+            add_all = list.extend
+
+        for before, native, forward, expected in (
+            (start, start + 10, True, start + 11),
+            (start + 11, start + 20, True, start + 21),
+            (start + 21, start + 10, False, start + 11),
+            (start + 11, start, False, start),
+            (start, start - 1, False, start),
+            (end, end + 1, True, end),
+        ):
+            with self.subTest(before=before, forward=forward), patch.object(selection, "R", region):
+                result = Selection([region(before, native)])
+                view.sel.return_value = result
+                selection.constrain_motion(doc, key, [region(before, before)], forward=forward)
+                self.assertEqual((result[0].a, result[0].b, result[0].xpos), (before, expected, 45))
+
+    def test_real_newline_is_not_a_wrap_spacer(self):
+        view = Mock()
+        view.line_height.return_value = 24
+        view.text_to_layout.side_effect = {2: (45, 0), 8: (105, 0), 9: (45, 24)}.__getitem__
+        view.substr.return_value = "\n"
+        self.assertEqual(selection.wrapped_target(view, 2, 8, True), 8)
 
 
 class BottomJump(unittest.TestCase):

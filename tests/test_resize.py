@@ -747,7 +747,7 @@ class Frames(unittest.TestCase):
         self.assertEqual(renderer.content(plan, cell), "updated")
         self.assertEqual(renderer.outputs.render.call_count, 3)
 
-    def test_ruler_during_motion_and_simultaneous_content_change(self):
+    def make_frame(self):
         view = self.view
         settings = Mock()
         settings.get.side_effect = {"margin": -INLINE}.get
@@ -780,6 +780,27 @@ class Frames(unittest.TestCase):
         layer.geometry = (self.g,)
         renderer.paint = Mock()
         renderer.draw()
+        return renderer, layer, settings, cell
+
+    def test_history_repaints_unchanged_source_without_evicting_outputs(self):
+        renderer, layer, _, _ = self.make_frame()
+        renderer.doc.schedule = Mock()
+        layer.lines = [Region(2, 3)]
+        layer.annotation_state = (self.g.metrics, "edge", "canvas", "background")
+        renderer.output_html["a"] = ("signature", "output")
+        renderer.paint.reset_mock()
+        renderer.draw()
+        renderer.paint.assert_not_called()
+        renderer.invalidate_annotations()
+        renderer.doc.schedule.assert_called_once()
+        self.assertIsNone(layer.annotation_state)
+        renderer.draw()
+        renderer.paint.assert_called_once()
+        self.assertIn("a", renderer.output_html)
+
+    def test_ruler_during_motion_and_simultaneous_content_change(self):
+        renderer, layer, settings, cell = self.make_frame()
+        view, doc = self.view, renderer.doc
         settings.set.assert_called_with("rulers", self.g.ruler)
         renderer.paint.reset_mock()
         view.viewport_extent.return_value = (950, 650)

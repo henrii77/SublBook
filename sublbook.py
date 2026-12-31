@@ -9,7 +9,13 @@ import sublime_plugin
 from .core.runtime import BOOKS, COMPARISON, RECOVERY
 from .editor.document import open_book, restore_book
 from .editor.events import SublBookEvents  # noqa: F401 - registered by Sublime
-from .editor.keyboard import sync_keyboard, vintage_editing, vintage_enabled
+from .editor.keyboard import (
+    cut_characters,
+    paste_lines,
+    sync_keyboard,
+    vintage_editing,
+    vintage_enabled,
+)
 from .editor.projection import apply_edit
 from .editor.selection import constrain_motion, goto_cell_line
 from .kernel.environment import ensure
@@ -57,7 +63,7 @@ class SublBookVintageMotionCommand(sublime_plugin.TextCommand):
         vertical = inner == "move" and args.get("by") == "lines"
         previous = list(self.view.sel()) if vertical else None
         self.view.run_command(inner, args)
-        constrain_motion(doc, key, previous)
+        constrain_motion(doc, key, previous, forward=args.get("forward"))
 
 
 class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
@@ -68,6 +74,22 @@ class SublBookVintageDeleteCommand(sublime_plugin.TextCommand):
             # newline that separates the last source line from cell padding.
             constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
             self.view.run_command("vi_delete", args)
+
+
+class SublBookVintageCutCommand(sublime_plugin.TextCommand):
+    def run(self, edit, forward, **args):
+        doc = BOOKS.get(self.view.id())
+        if not doc or doc.invalid or not vintage_editing(self.view):
+            return
+        constrain_motion(doc, getattr(doc, "motion_cell", None) or doc.current())
+        cut_characters(self.view, forward, args)
+
+
+class SublBookVintagePasteCommand(sublime_plugin.TextCommand):
+    def run(self, edit, text):
+        doc = BOOKS.get(self.view.id())
+        if doc and not doc.invalid and vintage_editing(self.view):
+            paste_lines(doc, edit, text)
 
 
 class SublBookHistoryCommand(sublime_plugin.WindowCommand):
@@ -82,7 +104,8 @@ class SublBookHistoryCommand(sublime_plugin.WindowCommand):
             v.run_command("redo" if redo else "undo")
         finally:
             v.set_read_only(True)
-        BOOKS[v.id()].schedule()
+        # Direct view commands bypass the editor's post-command listener.
+        BOOKS[v.id()].renderer.invalidate_annotations()
 
 
 class SublBookOpenCommand(sublime_plugin.WindowCommand):

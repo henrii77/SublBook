@@ -199,6 +199,14 @@ class Renderer:
         self.wrap_width.update(layout, self.defer_resize)
         return reflow
 
+    def invalidate_annotations(self):
+        # Undo/redo can discard NO_UNDO right edges even in untouched cells.
+        # Keep folded previews (whose state is a Region) and output caches.
+        for layer in self.cells.values():
+            if isinstance(layer.annotation_state, tuple):
+                layer.annotation_state = None
+        self.doc.schedule()
+
     def draw(self):
         d, v = self.doc, self.view
         if d.invalid:
@@ -266,6 +274,9 @@ class Renderer:
         # absolute buffer offsets to find the visible subset of its rows.
         for key, _, start, end in rows:
             layer = self.cells.get(key)
+            if layer and layer.lines and layer.annotation_state is None:
+                # The plan may still match even though its annotations are gone.
+                changed.add(key)
             if (
                 layer
                 and len(layer.lines) >= ROW_THRESHOLD

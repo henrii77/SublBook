@@ -42,7 +42,21 @@ def current(doc):
     return doc.model.at(doc.view.sel()[0].b if doc.view.sel() else 0)
 
 
-def constrain_motion(doc, key, previous=None):
+def wrapped_target(view, before, point, forward):
+    # At a continuation spacer Sublime assigns the boundary caret to the
+    # preceding row. j can stay on that row and k can skip a row entirely.
+    position = view.text_to_layout
+    target_y = position(before)[1] + (1 if forward else -1) * view.line_height()
+    if (
+        position(point)[1] < target_y
+        and position(point + 1)[1] == target_y
+        and view.substr(point) != "\n"
+    ):
+        return point + 1
+    return point
+
+
+def constrain_motion(doc, key, previous=None, *, forward=None):
     """Clip both ends, even when a motion replaces the original anchor."""
     parts = doc.model.parts
     if key not in parts.indices:
@@ -50,11 +64,16 @@ def constrain_motion(doc, key, previous=None):
     sel = doc.view.sel()
     corrected = []
     original = list(sel)
+    vertical = previous is not None and len(previous) == len(original)
     for i, r in enumerate(original):
         a, b = doc.model.clamp_selection(r.a, r.b, cell=key)
         if (a, b) == (r.a, r.b):
+            if vertical and forward is not None and b < parts[parts.indices[key]][3]:
+                target = wrapped_target(doc.view, previous[i].b, b, forward)
+                if target != b:
+                    r = R(target if r.empty() else a, target, r.xpos)
             corrected.append(r)
-        elif previous and len(previous) == len(sel):
+        elif vertical:
             # j/k against a cell edge should leave the column unchanged.
             corrected.append(previous[i])
         else:
